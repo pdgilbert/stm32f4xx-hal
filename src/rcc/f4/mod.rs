@@ -1,7 +1,7 @@
 use crate::pac::rcc::cfgr::{HPRE, SW};
-use crate::pac::{self, rcc, RCC};
+use crate::pac::RCC;
 
-use super::{BusClock, BusTimerClock, RccBus};
+use super::*;
 
 use fugit::HertzU32 as Hertz;
 use fugit::RateExtU32;
@@ -9,300 +9,75 @@ use fugit::RateExtU32;
 mod pll;
 
 mod enable;
-use crate::pac::rcc::RegisterBlock as RccRB;
-
-/// Enable/disable peripheral
-#[allow(clippy::missing_safety_doc)]
-pub trait Enable: RccBus {
-    /// Enables peripheral
-    fn enable(rcc: &RccRB);
-
-    /// Disables peripheral
-    fn disable(rcc: &RccRB);
-
-    /// Check if peripheral enabled
-    fn is_enabled() -> bool;
-
-    /// Check if peripheral disabled
-    #[inline]
-    fn is_disabled() -> bool {
-        !Self::is_enabled()
-    }
-
-    /// # Safety
-    ///
-    /// Enables peripheral. Takes access to RCC internally
-    unsafe fn enable_unchecked() {
-        let rcc = &*pac::RCC::ptr();
-        Self::enable(rcc);
-    }
-
-    /// # Safety
-    ///
-    /// Disables peripheral. Takes access to RCC internally
-    unsafe fn disable_unchecked() {
-        let rcc = pac::RCC::ptr();
-        Self::disable(&*rcc);
-    }
-}
-
-/// Low power enable/disable peripheral
-#[allow(clippy::missing_safety_doc)]
-pub trait LPEnable: RccBus {
-    /// Enables peripheral in low power mode
-    fn enable_in_low_power(rcc: &RccRB);
-
-    /// Disables peripheral in low power mode
-    fn disable_in_low_power(rcc: &RccRB);
-
-    /// Check if peripheral enabled in low power mode
-    fn is_enabled_in_low_power() -> bool;
-
-    /// Check if peripheral disabled in low power mode
-    #[inline]
-    fn is_disabled_in_low_power() -> bool {
-        !Self::is_enabled_in_low_power()
-    }
-
-    /// # Safety
-    ///
-    /// Enables peripheral in low power mode. Takes access to RCC internally
-    unsafe fn enable_in_low_power_unchecked() {
-        let rcc = pac::RCC::ptr();
-        Self::enable_in_low_power(&*rcc);
-    }
-
-    /// # Safety
-    ///
-    /// Disables peripheral in low power mode. Takes access to RCC internally
-    unsafe fn disable_in_low_power_unchecked() {
-        let rcc = pac::RCC::ptr();
-        Self::disable_in_low_power(&*rcc);
-    }
-}
-
-/// Reset peripheral
-#[allow(clippy::missing_safety_doc)]
-pub trait Reset: RccBus {
-    /// Resets peripheral
-    fn reset(rcc: &RccRB);
-
-    /// # Safety
-    ///
-    /// Resets peripheral. Takes access to RCC internally
-    unsafe fn reset_unchecked() {
-        let rcc = pac::RCC::ptr();
-        Self::reset(&*rcc);
-    }
-}
-
-/// Extension trait that constrains the `RCC` peripheral
-pub trait RccExt {
-    /// Constrains the `RCC` peripheral so it plays nicely with the other abstractions
-    fn constrain(self) -> Rcc;
-}
-
-macro_rules! bus_struct {
-    ($( $(#[$attr:meta])* $busX:ident => ($EN:ident, $en:ident, $LPEN:ident, $lpen:ident, $RST:ident, $rst:ident, $doc:literal),)+) => {
-        $(
-            $(#[$attr])*
-            #[doc = $doc]
-            #[non_exhaustive]
-            pub struct $busX;
-
-            $(#[$attr])*
-            impl $busX {
-                pub(crate) fn enr(rcc: &RccRB) -> &rcc::$EN {
-                    rcc.$en()
-                }
-
-                pub(crate) fn lpenr(rcc: &RccRB) -> &rcc::$LPEN {
-                    rcc.$lpen()
-                }
-
-                pub(crate) fn rstr(rcc: &RccRB) -> &rcc::$RST {
-                    rcc.$rst()
-                }
-            }
-        )+
-    };
-}
-
-bus_struct! {
-    APB1 => (APB1ENR, apb1enr, APB1LPENR, apb1lpenr, APB1RSTR, apb1rstr, "Advanced Peripheral Bus 1 (APB1) registers"),
-    APB2 => (APB2ENR, apb2enr, APB2LPENR, apb2lpenr, APB2RSTR, apb2rstr, "Advanced Peripheral Bus 2 (APB2) registers"),
-    AHB1 => (AHB1ENR, ahb1enr, AHB1LPENR, ahb1lpenr, AHB1RSTR, ahb1rstr, "Advanced High-performance Bus 1 (AHB1) registers"),
-    #[cfg(not(feature = "gpio-f410"))]
-    AHB2 => (AHB2ENR, ahb2enr, AHB2LPENR, ahb2lpenr, AHB2RSTR, ahb2rstr, "Advanced High-performance Bus 2 (AHB2) registers"),
-    //#[cfg(any(feature = "fsmc", feature = "fmc"))]
-    //AHB3 => (AHB3ENR, ahb3enr, AHB3LPENR, ahb3lpenr, AHB3RSTR, ahb3rstr, "Advanced High-performance Bus 3 (AHB3) registers"),
-}
-
-/// AMBA High-performance Bus 3 (AHB3) registers
-#[cfg(any(feature = "fsmc", feature = "fmc"))]
-#[non_exhaustive]
-pub struct AHB3;
-
-#[cfg(any(feature = "fsmc", feature = "fmc"))]
-impl AHB3 {
-    #[inline(always)]
-    fn enr(rcc: &RccRB) -> &rcc::AHB3ENR {
-        rcc.ahb3enr()
-    }
-    #[cfg(feature = "fmc")]
-    #[inline(always)]
-    fn lpenr(rcc: &RccRB) -> &rcc::AHB3LPENR {
-        rcc.ahb3lpenr()
-    }
-    #[inline(always)]
-    fn rstr(rcc: &RccRB) -> &rcc::AHB3RSTR {
-        rcc.ahb3rstr()
-    }
-}
-
-impl BusClock for AHB1 {
-    fn clock(clocks: &Clocks) -> Hertz {
-        clocks.hclk
-    }
-}
-
-#[cfg(not(feature = "gpio-f410"))]
-impl BusClock for AHB2 {
-    fn clock(clocks: &Clocks) -> Hertz {
-        clocks.hclk
-    }
-}
-
-#[cfg(any(feature = "fsmc", feature = "fmc"))]
-impl BusClock for AHB3 {
-    fn clock(clocks: &Clocks) -> Hertz {
-        clocks.hclk
-    }
-}
-
-impl BusClock for APB1 {
-    fn clock(clocks: &Clocks) -> Hertz {
-        clocks.pclk1
-    }
-}
-
-impl BusClock for APB2 {
-    fn clock(clocks: &Clocks) -> Hertz {
-        clocks.pclk2
-    }
-}
-
-impl BusTimerClock for APB1 {
-    fn timer_clock(clocks: &Clocks) -> Hertz {
-        clocks.timclk1
-    }
-}
-
-impl BusTimerClock for APB2 {
-    fn timer_clock(clocks: &Clocks) -> Hertz {
-        clocks.timclk2
-    }
-}
-
-impl RccExt for RCC {
-    fn constrain(self) -> Rcc {
-        Rcc {
-            cfgr: CFGR {
-                hse: None,
-                hse_bypass: false,
-                hclk: None,
-                pclk1: None,
-                pclk2: None,
-                sysclk: None,
-                pll48clk: false,
-                i2s_ckin: None,
-
-                #[cfg(not(feature = "rcc_i2s_apb"))]
-                i2s_clk: None,
-                #[cfg(feature = "rcc_i2s_apb")]
-                i2s_apb1_clk: None,
-                #[cfg(feature = "rcc_i2s_apb")]
-                i2s_apb2_clk: None,
-
-                #[cfg(feature = "sai")]
-                sai1_clk: None,
-                #[cfg(feature = "sai")]
-                sai2_clk: None,
-            },
-        }
-    }
-}
-
-/// Constrained RCC peripheral
-pub struct Rcc {
-    pub cfgr: CFGR,
-}
 
 /// Built-in high speed clock frequency
 pub const HSI: u32 = 16_000_000; // Hz
 
-#[cfg(any(
-    feature = "gpio-f401",
-    feature = "gpio-f410",
-    feature = "gpio-f411",
-    feature = "gpio-f412",
-    feature = "gpio-f413",
-    feature = "gpio-f417",
-    feature = "gpio-f427",
-    feature = "gpio-f469",
-))]
 /// Minimum system clock frequency
-pub const SYSCLK_MIN: u32 = 24_000_000;
+pub const SYSCLK_MIN: u32 = cfg_select! {
+    any(
+        feature = "gpio-f401",
+        feature = "gpio-f410",
+        feature = "gpio-f411",
+        feature = "gpio-f412",
+        feature = "gpio-f413",
+        feature = "gpio-f417",
+        feature = "gpio-f427",
+        feature = "gpio-f469",
+    ) => {
+        24_000_000
+    }
+    feature = "gpio-f446" => {
+        12_500_000
+    }
+};
 
-#[cfg(feature = "gpio-f446")]
-/// Minimum system clock frequency
-pub const SYSCLK_MIN: u32 = 12_500_000;
-
-#[cfg(feature = "gpio-f401")]
 /// Maximum system clock frequency
-pub const SYSCLK_MAX: u32 = 84_000_000;
+pub const SYSCLK_MAX: u32 = cfg_select! {
+    feature = "gpio-f401" => {
+        84_000_000
+    }
+    feature = "gpio-f417" => {
+        168_000_000
+    }
+    any(
+        feature = "gpio-f410",
+        feature = "gpio-f411",
+        feature = "gpio-f412",
+        feature = "gpio-f413",
+    ) => {
+        100_000_000
+    }
+    any(
+        feature = "gpio-f427",
+        feature = "gpio-f446",
+        feature = "gpio-f469"
+    ) => {
+        180_000_000
+    }
+};
 
-#[cfg(feature = "gpio-f417")]
-/// Maximum system clock frequency
-pub const SYSCLK_MAX: u32 = 168_000_000;
-
-#[cfg(any(
-    feature = "gpio-f410",
-    feature = "gpio-f411",
-    feature = "gpio-f412",
-    feature = "gpio-f413",
-))]
-/// Maximum system clock frequency
-pub const SYSCLK_MAX: u32 = 100_000_000;
-
-#[cfg(any(feature = "gpio-f427", feature = "gpio-f446", feature = "gpio-f469"))]
-/// Maximum system clock frequency
-pub const SYSCLK_MAX: u32 = 180_000_000;
-
-#[cfg(any(
-    feature = "gpio-f401",
-    feature = "gpio-f410",
-    feature = "gpio-f411",
-    feature = "gpio-f412",
-    feature = "gpio-f413",
-))]
 /// Maximum APB2 peripheral clock frequency
-pub const PCLK2_MAX: u32 = SYSCLK_MAX;
-
-#[cfg(not(any(
-    feature = "gpio-f401",
-    feature = "gpio-f410",
-    feature = "gpio-f411",
-    feature = "gpio-f412",
-    feature = "gpio-f413",
-)))]
-/// Maximum APB2 peripheral clock frequency
-pub const PCLK2_MAX: u32 = SYSCLK_MAX / 2;
+pub const PCLK2_MAX: u32 = cfg_select! {
+    any(
+        feature = "gpio-f401",
+        feature = "gpio-f410",
+        feature = "gpio-f411",
+        feature = "gpio-f412",
+        feature = "gpio-f413",
+    ) => {
+        SYSCLK_MAX
+    }
+    _ => {
+        SYSCLK_MAX / 2
+    }
+};
 
 /// Maximum APB1 peripheral clock frequency
 pub const PCLK1_MAX: u32 = PCLK2_MAX / 2;
 
-pub struct CFGR {
+#[derive(Clone, Copy, Debug)]
+pub struct Config {
     hse: Option<u32>,
     hse_bypass: bool,
     hclk: Option<u32>,
@@ -326,7 +101,45 @@ pub struct CFGR {
     sai2_clk: Option<u32>,
 }
 
-impl CFGR {
+impl Default for Config {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+impl Config {
+    pub const DEFAULT: Self = Self {
+        hse: None,
+        hse_bypass: false,
+        hclk: None,
+        pclk1: None,
+        pclk2: None,
+        sysclk: None,
+        pll48clk: false,
+
+        i2s_ckin: None,
+
+        #[cfg(not(feature = "rcc_i2s_apb"))]
+        i2s_clk: None,
+        #[cfg(feature = "rcc_i2s_apb")]
+        i2s_apb1_clk: None,
+        #[cfg(feature = "rcc_i2s_apb")]
+        i2s_apb2_clk: None,
+
+        #[cfg(feature = "sai")]
+        sai1_clk: None,
+        #[cfg(feature = "sai")]
+        sai2_clk: None,
+    };
+
+    pub fn hsi() -> Self {
+        Self::DEFAULT
+    }
+
+    pub fn hse(freq: Hertz) -> Self {
+        Self::DEFAULT.use_hse(freq)
+    }
+
     /// Uses HSE (external oscillator) instead of HSI (internal RC oscillator) as the clock source.
     /// Will result in a hang if an external oscillator is not connected or it fails to start.
     pub fn use_hse(mut self, freq: Hertz) -> Self {
@@ -383,63 +196,61 @@ impl CFGR {
     }
 }
 
-#[cfg(not(feature = "rcc_i2s_apb"))]
-impl CFGR {
-    /// Selects an I2S clock frequency and enables the I2S clock.
-    pub fn i2s_clk(mut self, freq: Hertz) -> Self {
-        self.i2s_clk = Some(freq.raw());
-        self
-    }
-}
+impl Config {
+    cfg_select! {
+        feature = "rcc_i2s_apb" => {
+            /// Selects an I2S clock frequency for the first set of I2S instancesand enables the I2S clock.
+            pub fn i2s_apb1_clk(mut self, freq: Hertz) -> Self {
+                self.i2s_apb1_clk = Some(freq.raw());
+                self
+            }
 
-#[cfg(feature = "rcc_i2s_apb")]
-impl CFGR {
-    /// Selects an I2S clock frequency for the first set of I2S instancesand enables the I2S clock.
-    pub fn i2s_apb1_clk(mut self, freq: Hertz) -> Self {
-        self.i2s_apb1_clk = Some(freq.raw());
-        self
-    }
-
-    /// Selects an I2S clock frequency for the second set of I2S instances and enables the I2S clock.
-    pub fn i2s_apb2_clk(mut self, freq: Hertz) -> Self {
-        self.i2s_apb2_clk = Some(freq.raw());
-        self
-    }
-}
-
-#[cfg(feature = "sai")]
-#[cfg(not(feature = "sai2"))]
-impl CFGR {
-    /// Selects a SAIA clock frequency and enables the SAIA clock.
-    pub fn saia_clk(mut self, freq: Hertz) -> Self {
-        self.sai1_clk = Some(freq.raw());
-        self
+            /// Selects an I2S clock frequency for the second set of I2S instances and enables the I2S clock.
+            pub fn i2s_apb2_clk(mut self, freq: Hertz) -> Self {
+                self.i2s_apb2_clk = Some(freq.raw());
+                self
+            }
+        }
+        _ => {
+            /// Selects an I2S clock frequency and enables the I2S clock.
+            pub fn i2s_clk(mut self, freq: Hertz) -> Self {
+                self.i2s_clk = Some(freq.raw());
+                self
+            }
+        }
     }
 
-    /// Selects a SAIB clock frequency and enables the SAIB clock.
-    pub fn saib_clk(mut self, freq: Hertz) -> Self {
-        self.sai2_clk = Some(freq.raw());
-        self
-    }
-}
+    #[cfg(feature = "sai")]
+    cfg_select! {
+        feature = "sai2" => {
+            /// Selects a SAI1 clock frequency and enables the SAI1 clock.
+            pub fn sai1_clk(mut self, freq: Hertz) -> Self {
+                self.sai1_clk = Some(freq.raw());
+                self
+            }
 
-#[cfg(feature = "sai2")]
-impl CFGR {
-    /// Selects a SAI1 clock frequency and enables the SAI1 clock.
-    pub fn sai1_clk(mut self, freq: Hertz) -> Self {
-        self.sai1_clk = Some(freq.raw());
-        self
+            /// Selects a SAI2 clock frequency and enables the SAI2 clock.
+            pub fn sai2_clk(mut self, freq: Hertz) -> Self {
+                self.sai2_clk = Some(freq.raw());
+                self
+            }
+        }
+        _ => {
+            /// Selects a SAIA clock frequency and enables the SAIA clock.
+            pub fn saia_clk(mut self, freq: Hertz) -> Self {
+                self.sai1_clk = Some(freq.raw());
+                self
+            }
+
+            /// Selects a SAIB clock frequency and enables the SAIB clock.
+            pub fn saib_clk(mut self, freq: Hertz) -> Self {
+                self.sai2_clk = Some(freq.raw());
+                self
+            }
+        }
     }
 
-    /// Selects a SAI2 clock frequency and enables the SAI2 clock.
-    pub fn sai2_clk(mut self, freq: Hertz) -> Self {
-        self.sai2_clk = Some(freq.raw());
-        self
-    }
-}
-
-#[cfg(feature = "sai")]
-impl CFGR {
+    #[cfg(feature = "sai")]
     fn sai_clocks(&self) -> SaiClocks {
         let sai1_ext = self.sai1_clk.is_some() && self.sai1_clk == self.i2s_ckin;
         #[cfg(not(feature = "sai2"))]
@@ -447,10 +258,10 @@ impl CFGR {
         // Not the PLL output, but the target clock after the divider.
         let pll_sai_clk = if sai1_ext { None } else { self.sai1_clk };
         // The STM32F446 only supports I2S_CKIN for SAI1.
-        #[cfg(feature = "sai2")]
-        let pll_sai_clk2 = self.sai2_clk;
-        #[cfg(not(feature = "sai2"))]
-        let pll_sai_clk2 = if sai2_ext { None } else { self.sai2_clk };
+        let pll_sai_clk2 = cfg_select! {
+            feature = "sai2" => self.sai2_clk,
+            _ => if sai2_ext { None } else { self.sai2_clk },
+        };
         if pll_sai_clk.is_some() && pll_sai_clk2.is_some() && pll_sai_clk != pll_sai_clk2 {
             panic!("only one SAI PLL frequency implemented");
         }
@@ -461,62 +272,64 @@ impl CFGR {
             pll_sai_clk,
         }
     }
-}
 
-impl CFGR {
-    #[cfg(feature = "rcc_i2s_apb")]
     fn i2s_clocks(&self) -> I2sClocks {
-        let i2s_apb1_ext = self.i2s_apb1_clk.is_some() && self.i2s_apb1_clk == self.i2s_ckin;
-        let i2s_apb2_ext = self.i2s_apb2_clk.is_some() && self.i2s_apb2_clk == self.i2s_ckin;
-        let pll_i2s_clk = if i2s_apb1_ext {
-            None
-        } else {
-            self.i2s_apb1_clk
-        };
-        let pll_i2s_clk2 = if i2s_apb2_ext {
-            None
-        } else {
-            self.i2s_apb2_clk
-        };
-        if pll_i2s_clk.is_some() && pll_i2s_clk2.is_some() && pll_i2s_clk != pll_i2s_clk2 {
-            panic!("only one I2S PLL frequency implemented");
-        }
-        I2sClocks {
-            i2s_apb1_ext,
-            i2s_apb2_ext,
-            pll_i2s_clk,
+        cfg_select! {
+            feature = "rcc_i2s_apb" => {
+                let i2s_apb1_ext = self.i2s_apb1_clk.is_some() && self.i2s_apb1_clk == self.i2s_ckin;
+                let i2s_apb2_ext = self.i2s_apb2_clk.is_some() && self.i2s_apb2_clk == self.i2s_ckin;
+                let pll_i2s_clk = if i2s_apb1_ext {
+                    None
+                } else {
+                    self.i2s_apb1_clk
+                };
+                let pll_i2s_clk2 = if i2s_apb2_ext {
+                    None
+                } else {
+                    self.i2s_apb2_clk
+                };
+                if pll_i2s_clk.is_some() && pll_i2s_clk2.is_some() && pll_i2s_clk != pll_i2s_clk2 {
+                    panic!("only one I2S PLL frequency implemented");
+                }
+                I2sClocks {
+                    i2s_apb1_ext,
+                    i2s_apb2_ext,
+                    pll_i2s_clk,
+                }
+            }
+            _ => {
+                let i2s_ext = self.i2s_clk.is_some() && self.i2s_clk == self.i2s_ckin;
+                let pll_i2s_clk = if i2s_ext { None } else { self.i2s_clk };
+                I2sClocks {
+                    i2s_ext,
+                    pll_i2s_clk,
+                }
+            }
         }
     }
-
-    #[cfg(not(feature = "rcc_i2s_apb"))]
-    fn i2s_clocks(&self) -> I2sClocks {
-        let i2s_ext = self.i2s_clk.is_some() && self.i2s_clk == self.i2s_ckin;
-        let pll_i2s_clk = if i2s_ext { None } else { self.i2s_clk };
-        I2sClocks {
-            i2s_ext,
-            pll_i2s_clk,
-        }
-    }
 }
 
-impl CFGR {
+impl Rcc {
     fn flash_setup(sysclk: u32) {
         use crate::pac::FLASH;
 
-        #[cfg(any(
-            feature = "gpio-f401",
-            feature = "gpio-f417",
-            feature = "gpio-f410",
-            feature = "gpio-f411",
-            feature = "gpio-f412",
-            feature = "gpio-f427",
-            feature = "gpio-f446",
-            feature = "gpio-f469",
-        ))]
-        let flash_latency_step = 30_000_000;
-
-        #[cfg(feature = "gpio-f413")]
-        let flash_latency_step = 25_000_000;
+        let flash_latency_step = cfg_select! {
+            any(
+                feature = "gpio-f401",
+                feature = "gpio-f417",
+                feature = "gpio-f410",
+                feature = "gpio-f411",
+                feature = "gpio-f412",
+                feature = "gpio-f427",
+                feature = "gpio-f446",
+                feature = "gpio-f469",
+            ) => {
+                30_000_000
+            }
+            feature = "gpio-f413" => {
+                25_000_000
+            }
+        };
 
         unsafe {
             let flash = &(*FLASH::ptr());
@@ -530,31 +343,30 @@ impl CFGR {
         }
     }
 
-    /// Initialises the hardware according to CFGR state returning a Clocks instance.
-    /// Panics if overclocking is attempted.
-    pub fn freeze(self) -> Clocks {
-        self.freeze_internal(false)
+    /// Apply clock configuration
+    pub fn freeze(self, rcc_cfg: Config) -> Self {
+        self.freeze_internal(rcc_cfg, false)
     }
 
-    /// Initialises the hardware according to CFGR state returning a Clocks instance.
+    /// Initialises the hardware according to Config state returning a Clocks instance.
     /// Allows overclocking.
     ///
     /// # Safety
     ///
     /// This method does not check if the clocks are bigger or smaller than the officially
     /// recommended.
-    pub unsafe fn freeze_unchecked(self) -> Clocks {
-        self.freeze_internal(true)
+    pub unsafe fn freeze_unchecked(self, rcc_cfg: Config) -> Self {
+        self.freeze_internal(rcc_cfg, true)
     }
 
-    fn freeze_internal(self, unchecked: bool) -> Clocks {
+    fn freeze_internal(self, rcc_cfg: Config, unchecked: bool) -> Self {
         let rcc = unsafe { &*RCC::ptr() };
 
-        let pllsrcclk = self.hse.unwrap_or(HSI);
-        let sysclk = self.sysclk.unwrap_or(pllsrcclk);
+        let pllsrcclk = rcc_cfg.hse.unwrap_or(HSI);
+        let sysclk = rcc_cfg.sysclk.unwrap_or(pllsrcclk);
         let sysclk_on_pll = sysclk != pllsrcclk;
 
-        let plls = pll::PllSetup::from_cfgr(&self, pllsrcclk, sysclk_on_pll.then_some(sysclk));
+        let plls = pll::PllSetup::from_cfgr(&rcc_cfg, pllsrcclk, sysclk_on_pll.then_some(sysclk));
         let sysclk = if sysclk_on_pll {
             plls.pllsysclk.unwrap()
         } else {
@@ -563,8 +375,8 @@ impl CFGR {
 
         assert!(unchecked || !sysclk_on_pll || (SYSCLK_MIN..=SYSCLK_MAX).contains(&sysclk));
 
-        let hclk = self.hclk.unwrap_or(sysclk);
-        let (hpre_bits, hpre_div) = match (sysclk + hclk - 1) / hclk {
+        let hclk = rcc_cfg.hclk.unwrap_or(sysclk);
+        let (hpre_bits, hpre_div) = match sysclk.div_ceil(hclk) {
             0 => unreachable!(),
             1 => (HPRE::Div1, 1),
             2 => (HPRE::Div2, 2),
@@ -580,10 +392,10 @@ impl CFGR {
         // Calculate real AHB clock
         let hclk = sysclk / hpre_div;
 
-        let pclk1 = self
+        let pclk1 = rcc_cfg
             .pclk1
             .unwrap_or_else(|| crate::min_u32(PCLK1_MAX, hclk));
-        let (ppre1_bits, ppre1) = match (hclk + pclk1 - 1) / pclk1 {
+        let (ppre1_bits, ppre1) = match hclk.div_ceil(pclk1) {
             0 => unreachable!(),
             1 => (0b000, 1u8),
             2 => (0b100, 2),
@@ -597,10 +409,10 @@ impl CFGR {
 
         assert!(unchecked || pclk1 <= PCLK1_MAX);
 
-        let pclk2 = self
+        let pclk2 = rcc_cfg
             .pclk2
             .unwrap_or_else(|| crate::min_u32(PCLK2_MAX, hclk));
-        let (ppre2_bits, ppre2) = match (hclk + pclk2 - 1) / pclk2 {
+        let (ppre2_bits, ppre2) = match hclk.div_ceil(pclk2) {
             0 => unreachable!(),
             1 => (0b000, 1u8),
             2 => (0b100, 2),
@@ -616,10 +428,10 @@ impl CFGR {
 
         Self::flash_setup(sysclk);
 
-        if self.hse.is_some() {
+        if rcc_cfg.hse.is_some() {
             // enable HSE and wait for it to be ready
             rcc.cr().modify(|_, w| {
-                if self.hse_bypass {
+                if rcc_cfg.hse_bypass {
                     w.hsebyp().bypassed();
                 }
                 w.hseon().set_bit()
@@ -690,7 +502,7 @@ impl CFGR {
         rcc.cfgr().modify(|_, w| {
             w.sw().variant(if sysclk_on_pll {
                 SW::Pll
-            } else if self.hse.is_some() {
+            } else if rcc_cfg.hse.is_some() {
                 SW::Hse
             } else {
                 SW::Hsi
@@ -731,11 +543,14 @@ impl CFGR {
             sai2_clk: plls.sai.sai2_clk.map(Hertz::from_raw),
         };
 
-        if self.pll48clk {
+        if rcc_cfg.pll48clk {
             assert!(clocks.is_pll48clk_valid());
         }
 
-        clocks
+        Self {
+            rb: self.rb,
+            clocks,
+        }
     }
 }
 
@@ -757,31 +572,34 @@ struct I2sClocks {
 
 impl I2sClocks {
     fn real(&self, pll_i2s_clk: Option<u32>, i2s_ckin: Option<u32>) -> RealI2sClocks {
-        #[cfg(feature = "rcc_i2s_apb")]
-        let clk = RealI2sClocks {
-            apb1: RealI2sClock {
-                i2s_ext: self.i2s_apb1_ext,
-                i2s_clk: if self.i2s_apb1_ext {
-                    i2s_ckin
-                } else {
-                    pll_i2s_clk
-                },
-            },
-            apb2: RealI2sClock {
-                i2s_ext: self.i2s_apb2_ext,
-                i2s_clk: if self.i2s_apb2_ext {
-                    i2s_ckin
-                } else {
-                    pll_i2s_clk
-                },
-            },
-        };
-        #[cfg(not(feature = "rcc_i2s_apb"))]
-        let clk = RealI2sClocks {
-            i2s_ext: self.i2s_ext,
-            i2s_clk: if self.i2s_ext { i2s_ckin } else { pll_i2s_clk },
-        };
-        clk
+        cfg_select! {
+            feature = "rcc_i2s_apb" => {
+                RealI2sClocks {
+                    apb1: RealI2sClock {
+                        i2s_ext: self.i2s_apb1_ext,
+                        i2s_clk: if self.i2s_apb1_ext {
+                            i2s_ckin
+                        } else {
+                            pll_i2s_clk
+                        },
+                    },
+                    apb2: RealI2sClock {
+                        i2s_ext: self.i2s_apb2_ext,
+                        i2s_clk: if self.i2s_apb2_ext {
+                            i2s_ckin
+                        } else {
+                            pll_i2s_clk
+                        },
+                    },
+                }
+            }
+            _ => {
+                RealI2sClocks {
+                    i2s_ext: self.i2s_ext,
+                    i2s_clk: if self.i2s_ext { i2s_ckin } else { pll_i2s_clk },
+                }
+            }
+        }
     }
 }
 
@@ -792,51 +610,58 @@ struct RealI2sClock {
     i2s_clk: Option<u32>,
 }
 
-#[cfg(feature = "rcc_i2s_apb")]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
-struct RealI2sClocks {
-    apb1: RealI2sClock,
-    apb2: RealI2sClock,
+cfg_select! {
+    feature = "rcc_i2s_apb" => {
+        #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+        #[derive(Copy, Clone, PartialEq, Eq, Debug)]
+        struct RealI2sClocks {
+            apb1: RealI2sClock,
+            apb2: RealI2sClock,
+        }
+    }
+    _ => {
+        use RealI2sClock as RealI2sClocks;
+    }
 }
-
-#[cfg(not(feature = "rcc_i2s_apb"))]
-use RealI2sClock as RealI2sClocks;
 
 impl RealI2sClocks {
     fn config_clocksel(&self) {
         let rcc = unsafe { &*RCC::ptr() };
 
-        #[cfg(not(feature = "gpio-f410"))]
-        #[cfg(not(feature = "rcc_i2s_apb"))]
-        rcc.cfgr().modify(|_, w| {
-            if self.i2s_ext {
-                w.i2ssrc().ckin()
-            } else {
-                w.i2ssrc().plli2s()
+        cfg_select! {
+            feature = "gpio-f410" => {
+                rcc.dckcfgr().modify(|_, w| {
+                    if self.i2s_ext {
+                        w.i2ssrc().i2s_ckin()
+                    } else {
+                        w.i2ssrc().pllclkr()
+                    }
+                });
             }
-        });
-        #[cfg(feature = "gpio-f410")]
-        rcc.dckcfgr().modify(|_, w| {
-            if self.i2s_ext {
-                w.i2ssrc().i2s_ckin()
-            } else {
-                w.i2ssrc().pllclkr()
+            feature = "rcc_i2s_apb" => {
+                rcc.dckcfgr().modify(|_, w| {
+                    if self.apb1.i2s_ext {
+                        w.i2s1src().i2s_ckin()
+                    } else {
+                        w.i2s1src().plli2sr()
+                    };
+                    if self.apb2.i2s_ext {
+                        w.i2s2src().i2s_ckin()
+                    } else {
+                        w.i2s2src().plli2sr()
+                    }
+                });
             }
-        });
-        #[cfg(feature = "rcc_i2s_apb")]
-        rcc.dckcfgr().modify(|_, w| {
-            if self.apb1.i2s_ext {
-                w.i2s1src().i2s_ckin()
-            } else {
-                w.i2s1src().plli2sr()
-            };
-            if self.apb2.i2s_ext {
-                w.i2s2src().i2s_ckin()
-            } else {
-                w.i2s2src().plli2sr()
+            _ => {
+                rcc.cfgr().modify(|_, w| {
+                    if self.i2s_ext {
+                        w.i2ssrc().ckin()
+                    } else {
+                        w.i2ssrc().plli2s()
+                    }
+                });
             }
-        });
+        }
     }
 }
 
@@ -886,26 +711,27 @@ impl RealSaiClocks {
         let rcc = unsafe { &*RCC::ptr() };
 
         // Configure SAI clocks.
-        #[cfg(not(feature = "sai2"))]
         rcc.dckcfgr().modify(|_, w| {
-            if self.sai1_ext {
-                w.sai1asrc().i2s_ckin()
-            } else {
-                w.sai1asrc().pllsai()
-            };
-            if self.sai2_ext {
-                w.sai1bsrc().i2s_ckin()
-            } else {
-                w.sai1bsrc().pllsai()
-            }
-        });
-
-        #[cfg(feature = "sai2")]
-        rcc.dckcfgr().modify(|_, w| {
-            if self.sai1_ext {
-                w.sai1src().i2s_ckin()
-            } else {
-                w.sai1src().pllsai()
+            cfg_select! {
+                feature = "sai2" => {
+                    if self.sai1_ext {
+                        w.sai1src().i2s_ckin()
+                    } else {
+                        w.sai1src().pllsai()
+                    }
+                }
+                _ => {
+                    if self.sai1_ext {
+                        w.sai1asrc().i2s_ckin()
+                    } else {
+                        w.sai1asrc().pllsai()
+                    };
+                    if self.sai2_ext {
+                        w.sai1bsrc().i2s_ckin()
+                    } else {
+                        w.sai1bsrc().pllsai()
+                    }
+                }
             }
         });
     }
@@ -917,31 +743,63 @@ impl RealSaiClocks {
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub struct Clocks {
-    hclk: Hertz,
-    pclk1: Hertz,
-    pclk2: Hertz,
-    timclk1: Hertz,
-    timclk2: Hertz,
-    sysclk: Hertz,
-    pll48clk: Option<Hertz>,
+    pub(super) hclk: Hertz,
+    pub(super) pclk1: Hertz,
+    pub(super) pclk2: Hertz,
+    pub(super) timclk1: Hertz,
+    pub(super) timclk2: Hertz,
+    pub(super) sysclk: Hertz,
+    pub(super) pll48clk: Option<Hertz>,
 
     #[cfg(not(feature = "rcc_i2s_apb"))]
-    i2s_clk: Option<Hertz>,
+    pub(super) i2s_clk: Option<Hertz>,
     #[cfg(feature = "rcc_i2s_apb")]
-    i2s_apb1_clk: Option<Hertz>,
+    pub(super) i2s_apb1_clk: Option<Hertz>,
     #[cfg(feature = "rcc_i2s_apb")]
-    i2s_apb2_clk: Option<Hertz>,
+    pub(super) i2s_apb2_clk: Option<Hertz>,
 
     #[cfg(feature = "sai")]
     #[cfg(not(feature = "sai2"))]
-    saia_clk: Option<Hertz>,
+    pub(super) saia_clk: Option<Hertz>,
     #[cfg(feature = "sai")]
     #[cfg(not(feature = "sai2"))]
-    saib_clk: Option<Hertz>,
+    pub(super) saib_clk: Option<Hertz>,
     #[cfg(feature = "sai2")]
-    sai1_clk: Option<Hertz>,
+    pub(super) sai1_clk: Option<Hertz>,
     #[cfg(feature = "sai2")]
-    sai2_clk: Option<Hertz>,
+    pub(super) sai2_clk: Option<Hertz>,
+}
+
+impl Default for Clocks {
+    fn default() -> Clocks {
+        let freq = HSI.Hz();
+        Clocks {
+            hclk: freq,
+            pclk1: freq,
+            pclk2: freq,
+            timclk1: freq,
+            timclk2: freq,
+            sysclk: freq,
+            pll48clk: None,
+            #[cfg(not(feature = "rcc_i2s_apb"))]
+            i2s_clk: None,
+            #[cfg(feature = "rcc_i2s_apb")]
+            i2s_apb1_clk: None,
+            #[cfg(feature = "rcc_i2s_apb")]
+            i2s_apb2_clk: None,
+
+            #[cfg(feature = "sai")]
+            #[cfg(not(feature = "sai2"))]
+            saia_clk: None,
+            #[cfg(feature = "sai")]
+            #[cfg(not(feature = "sai2"))]
+            saib_clk: None,
+            #[cfg(feature = "sai2")]
+            sai1_clk: None,
+            #[cfg(feature = "sai2")]
+            sai2_clk: None,
+        }
+    }
 }
 
 impl Clocks {
@@ -989,42 +847,46 @@ impl Clocks {
             .unwrap_or_default()
     }
 
-    /// Returns the frequency of the I2S clock.
-    #[cfg(not(feature = "rcc_i2s_apb"))]
-    pub fn i2s_clk(&self) -> Option<Hertz> {
-        self.i2s_clk
-    }
-    /// Returns the frequency of the first I2S clock (for the I2S peripherals on APB1).
-    #[cfg(feature = "rcc_i2s_apb")]
-    pub fn i2s_apb1_clk(&self) -> Option<Hertz> {
-        self.i2s_apb1_clk
-    }
-    /// Returns the frequency of the second I2S clock (for the I2S peripherals on APB2).
-    #[cfg(feature = "rcc_i2s_apb")]
-    pub fn i2s_apb2_clk(&self) -> Option<Hertz> {
-        self.i2s_apb2_clk
+    cfg_select! {
+        feature = "rcc_i2s_apb" => {
+            /// Returns the frequency of the first I2S clock (for the I2S peripherals on APB1).
+            pub fn i2s_apb1_clk(&self) -> Option<Hertz> {
+                self.i2s_apb1_clk
+            }
+            /// Returns the frequency of the second I2S clock (for the I2S peripherals on APB2).
+            pub fn i2s_apb2_clk(&self) -> Option<Hertz> {
+                self.i2s_apb2_clk
+            }
+        }
+        _ => {
+            /// Returns the frequency of the I2S clock.
+            pub fn i2s_clk(&self) -> Option<Hertz> {
+                self.i2s_clk
+            }
+        }
     }
 
-    /// Returns the frequency of the SAI A clock.
     #[cfg(feature = "sai")]
-    #[cfg(not(feature = "sai2"))]
-    pub fn saia_clk(&self) -> Option<Hertz> {
-        self.saia_clk
-    }
-    /// Returns the frequency of the SAI B clock.
-    #[cfg(feature = "sai")]
-    #[cfg(not(feature = "sai2"))]
-    pub fn saib_clk(&self) -> Option<Hertz> {
-        self.saib_clk
-    }
-    /// Returns the frequency of the SAI1 clock.
-    #[cfg(feature = "sai2")]
-    pub fn sai1_clk(&self) -> Option<Hertz> {
-        self.sai1_clk
-    }
-    /// Returns the frequency of the SAI2 clock.
-    #[cfg(feature = "sai2")]
-    pub fn sai2_clk(&self) -> Option<Hertz> {
-        self.sai2_clk
+    cfg_select! {
+        feature = "sai2" => {
+            /// Returns the frequency of the SAI1 clock.
+            pub fn sai1_clk(&self) -> Option<Hertz> {
+                self.sai1_clk
+            }
+            /// Returns the frequency of the SAI2 clock.
+            pub fn sai2_clk(&self) -> Option<Hertz> {
+                self.sai2_clk
+            }
+        }
+        _ => {
+            /// Returns the frequency of the SAI A clock.
+            pub fn saia_clk(&self) -> Option<Hertz> {
+                self.saia_clk
+            }
+            /// Returns the frequency of the SAI B clock.
+            pub fn saib_clk(&self) -> Option<Hertz> {
+                self.saib_clk
+            }
+        }
     }
 }

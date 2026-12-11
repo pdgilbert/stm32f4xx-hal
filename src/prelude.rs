@@ -38,12 +38,8 @@
 //! ```
 pub use embedded_hal::delay::DelayNs as _;
 pub use embedded_hal_02::adc::OneShot as _embedded_hal_adc_OneShot;
-pub use embedded_hal_02::blocking::serial::Write as _embedded_hal_blocking_serial_Write;
-pub use embedded_hal_02::Capture as _embedded_hal_Capture;
 pub use embedded_hal_02::Pwm as _embedded_hal_Pwm;
 pub use embedded_hal_02::Qei as _embedded_hal_Qei;
-pub use embedded_hal_nb::serial::Read as _embedded_hal_serial_nb_Read;
-pub use embedded_hal_nb::serial::Write as _embedded_hal_serial_nb_Write;
 pub use fugit::ExtU32 as _fugit_ExtU32;
 pub use fugit::RateExtU32 as _fugit_RateExtU32;
 
@@ -76,10 +72,8 @@ pub use crate::serial::dma::SerialHandleIT as _stm32f4xx_hal_serial_dma_SerialHa
 pub use crate::serial::dma::SerialReadDMA as _stm32f4xx_hal_serial_dma_SerialReadDMA;
 pub use crate::serial::dma::SerialWriteDMA as _stm32f4xx_hal_serial_dma_SerialWriteDMA;
 pub use crate::serial::RxISR as _stm32f4xx_hal_serial_RxISR;
-pub use crate::serial::RxListen as _stm32f4xx_hal_serial_RxListen;
 pub use crate::serial::SerialExt as _stm32f4xx_hal_serial_SerialExt;
 pub use crate::serial::TxISR as _stm32f4xx_hal_serial_TxISR;
-pub use crate::serial::TxListen as _stm32f4xx_hal_serial_TxListen;
 pub use crate::spi::SpiExt as _stm32f4xx_hal_spi_SpiExt;
 pub use crate::syscfg::SysCfgExt as _stm32f4xx_hal_syscfg_SysCfgExt;
 pub use crate::time::U32Ext as _stm32f4xx_hal_time_U32Ext;

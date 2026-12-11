@@ -8,11 +8,11 @@ use stm32f4xx_hal::dma::{DmaFlag, PeripheralToMemory, Stream1};
 use core::cell::RefCell;
 use cortex_m::interrupt::Mutex;
 use cortex_m_rt::entry;
+use static_cell::ConstStaticCell;
 use stm32f4xx_hal::dma::config::DmaConfig;
 use stm32f4xx_hal::pac::Interrupt;
 use stm32f4xx_hal::pac::{interrupt, DMA1};
-use stm32f4xx_hal::uart::config::StopBits;
-use stm32f4xx_hal::uart::{Config, Rx, Serial};
+use stm32f4xx_hal::serial::{config::StopBits, Config, Rx, Serial};
 use stm32f4xx_hal::{
     dma::{StreamsTuple, Transfer},
     pac,
@@ -75,7 +75,8 @@ pub static G_UART3_TX: Mutex<RefCell<Option<serial::Tx<pac::USART3>>>> =
     Mutex::new(RefCell::new(None));
 
 // dma buffer
-pub static mut RX_UART3_BUFFER: [u8; UART_BUFFER_SIZE] = [0; UART_BUFFER_SIZE];
+pub static RX_UART3_BUFFER: ConstStaticCell<[u8; UART_BUFFER_SIZE]> =
+    ConstStaticCell::new([0; UART_BUFFER_SIZE]);
 
 // a wrapper function that reads out of the uart ring buffer
 pub fn uart3_read_until(eol: u8) -> Option<[u8; UART_BUFFER_SIZE]> {
@@ -128,12 +129,11 @@ pub fn uart3_write(data: &[u8]) -> Result<(), serial::Error> {
 fn main() -> ! {
     if let Some(dp) = pac::Peripherals::take() {
         // Set up the system clock.
-        let rcc = dp.RCC.constrain();
-        let clocks = rcc.cfgr.freeze();
+        let mut rcc = dp.RCC.constrain();
 
-        let dma1 = StreamsTuple::new(dp.DMA1);
+        let dma1 = StreamsTuple::new(dp.DMA1, &mut rcc);
 
-        let gpiod = dp.GPIOD.split();
+        let gpiod = dp.GPIOD.split(&mut rcc);
 
         // configure UART, it is important to configure this to use DMA
         let rx_3 = gpiod.pd9.into_alternate();
@@ -146,7 +146,7 @@ fn main() -> ! {
                 .parity_none()
                 .stopbits(StopBits::STOP1)
                 .dma(serial::config::DmaConfig::Rx),
-            &clocks,
+            &mut rcc,
         )
         .unwrap();
 
@@ -159,7 +159,7 @@ fn main() -> ! {
 
         let (tx, mut rx) = uart3.split();
 
-        rx.listen_idle();
+        rx.listen(serial::RxEvent::Idle);
 
         cortex_m::interrupt::free(|cs| *G_UART3_TX.borrow(cs).borrow_mut() = Some(tx));
 
@@ -210,16 +210,14 @@ fn USART3() {
             if transfer.is_idle() {
                 // Calc received bytes count
                 let bytes_count = UART_BUFFER_SIZE - transfer.number_of_transfers() as usize;
-                unsafe {
-                    let mut buffer = [0; UART_BUFFER_SIZE];
-                    match transfer.next_transfer(&mut RX_UART3_BUFFER) {
-                        Ok((b, _)) => buffer = *b,
-                        Err(_err) => {}
-                    }
-                    if let Some(ring_buffer) = G_UART3_BUFFER.borrow(cs).borrow_mut().as_mut() {
-                        for i in 0..bytes_count {
-                            ring_buffer.push(buffer[i]);
-                        }
+                let mut buffer = [0; UART_BUFFER_SIZE];
+                match transfer.next_transfer(RX_UART3_BUFFER.take()) {
+                    Ok((b, _)) => buffer = *b,
+                    Err(_err) => {}
+                }
+                if let Some(ring_buffer) = G_UART3_BUFFER.borrow(cs).borrow_mut().as_mut() {
+                    for i in 0..bytes_count {
+                        ring_buffer.push(buffer[i]);
                     }
                 }
             }

@@ -1,15 +1,11 @@
 //! I2S (inter-IC Sound) communication using SPI peripherals
 //!
 //! This module is only available if the `i2s` feature is enabled.
-//!
-//! Note: while F413 and F423 have full duplex i2s capability, this mode is not yet availalble for
-//! these chips because their `I2S2EXT` and `I2S3EXT` peripherals are missing from their package
-//! access crate.
 
-use crate::gpio::{self, NoPin, PinSpeed, Speed};
+use crate::gpio::{self, PinSpeed, Speed};
 use crate::pac;
 #[allow(unused)]
-use crate::rcc::{self, Clocks, Reset};
+use crate::rcc::{self, Clocks, Rcc, Reset};
 use fugit::HertzU32 as Hertz;
 
 #[cfg(feature = "i2s")]
@@ -21,12 +17,13 @@ pub extern crate stm32_i2s_v12x;
 // SCK -> CK
 // The master clock output is separate.
 
-/// A placeholder for when the MCLK pin is not needed
-pub type NoMasterClock = NoPin;
-
 /// Trait for SPI peripheral with i2s capability.
 pub trait Instance:
-    I2sFreq + rcc::Enable + rcc::Reset + gpio::alt::I2sCommon + gpio::alt::I2sMaster
+    rcc::Instance
+    + crate::Ptr<RB = pac::spi1::RegisterBlock>
+    + rcc::RccBus<Bus: I2sFreq>
+    + gpio::alt::I2sCommon
+    + gpio::alt::I2sMaster
 {
 }
 
@@ -44,53 +41,45 @@ pub trait I2sFreq {
     }
 }
 
-impl<T> I2sFreq for T
-where
-    T: rcc::RccBus,
-    T::Bus: I2sFreq,
-{
-    fn try_i2s_freq(clocks: &Clocks) -> Option<Hertz> {
-        T::Bus::try_i2s_freq(clocks)
-    }
-}
-
 impl I2sFreq for rcc::APB1 {
     fn try_i2s_freq(clocks: &Clocks) -> Option<Hertz> {
-        #[cfg(not(feature = "rcc_i2s_apb"))]
-        {
-            clocks.i2s_clk()
-        }
-        #[cfg(feature = "rcc_i2s_apb")]
-        {
-            clocks.i2s_apb1_clk()
+        cfg_select! {
+            feature = "rcc_i2s_apb" => {
+                clocks.i2s_apb1_clk()
+            }
+            _ => {
+                clocks.i2s_clk()
+            }
         }
     }
 }
 
 impl I2sFreq for rcc::APB2 {
     fn try_i2s_freq(clocks: &Clocks) -> Option<Hertz> {
-        #[cfg(not(feature = "rcc_i2s_apb"))]
-        {
-            clocks.i2s_clk()
-        }
-        #[cfg(feature = "rcc_i2s_apb")]
-        {
-            clocks.i2s_apb2_clk()
+        cfg_select! {
+            feature = "rcc_i2s_apb" => {
+                clocks.i2s_apb2_clk()
+            }
+            _ => {
+                clocks.i2s_clk()
+            }
         }
     }
 }
 
 /// Trait to build an [`I2s`] object from SPI peripheral, pins and clocks
 pub trait I2sExt: Sized + Instance {
+    #[allow(non_upper_case_globals)]
+    const NoMck: Option<Self::Mck> = None;
     fn i2s(
         self,
         pins: (
             impl Into<Self::Ws>,
             impl Into<Self::Ck>,
-            impl Into<Self::Mck>,
+            Option<impl Into<Self::Mck>>,
             impl Into<Self::Sd>,
         ),
-        clocks: &Clocks,
+        rcc: &mut Rcc,
     ) -> I2s<Self>;
 }
 
@@ -100,12 +89,12 @@ impl<SPI: Instance> I2sExt for SPI {
         pins: (
             impl Into<Self::Ws>,
             impl Into<Self::Ck>,
-            impl Into<Self::Mck>,
+            Option<impl Into<Self::Mck>>,
             impl Into<Self::Sd>,
         ),
-        clocks: &Clocks,
+        rcc: &mut Rcc,
     ) -> I2s<Self> {
-        I2s::new(self, pins, clocks)
+        I2s::new(self, pins, rcc)
     }
 }
 
@@ -117,11 +106,11 @@ pub trait DualI2sExt: Sized + DualInstance {
         pins: (
             impl Into<Self::Ws>,
             impl Into<Self::Ck>,
-            impl Into<Self::Mck>,
+            Option<impl Into<Self::Mck>>,
             impl Into<Self::Sd>,
             impl Into<Self::ExtSd>,
         ),
-        clocks: &Clocks,
+        rcc: &mut Rcc,
     ) -> DualI2s<Self>;
 }
 
@@ -132,20 +121,20 @@ impl<SPI: DualInstance> DualI2sExt for SPI {
         pins: (
             impl Into<Self::Ws>,
             impl Into<Self::Ck>,
-            impl Into<Self::Mck>,
+            Option<impl Into<Self::Mck>>,
             impl Into<Self::Sd>,
             impl Into<Self::ExtSd>,
         ),
-        clocks: &Clocks,
+        rcc: &mut Rcc,
     ) -> DualI2s<Self> {
-        DualI2s::new(self, i2s_ext, pins, clocks)
+        DualI2s::new(self, i2s_ext, pins, rcc)
     }
 }
 
 /// An I2s wrapper around an SPI object and pins
 pub struct I2s<I: Instance> {
     spi: I,
-    pins: (I::Ws, I::Ck, I::Mck, I::Sd),
+    pins: (I::Ws, I::Ck, Option<I::Mck>, I::Sd),
     /// Frequency of clock input to this peripheral from the I2S PLL or related source
     input_clock: Hertz,
 }
@@ -169,23 +158,21 @@ impl<SPI: Instance> I2s<SPI> {
         pins: (
             impl Into<SPI::Ws>,
             impl Into<SPI::Ck>,
-            impl Into<SPI::Mck>,
+            Option<impl Into<SPI::Mck>>,
             impl Into<SPI::Sd>,
         ),
-        clocks: &Clocks,
+        rcc: &mut Rcc,
     ) -> Self {
-        let input_clock = SPI::i2s_freq(clocks);
-        unsafe {
-            // Enable clock, enable reset, clear, reset
-            SPI::enable_unchecked();
-            SPI::reset_unchecked();
-        }
+        let input_clock = SPI::Bus::i2s_freq(&rcc.clocks);
+        // Enable clock, enable reset, clear, reset
+        SPI::enable(rcc);
+        SPI::reset(rcc);
 
         let pins = (
             pins.0.into(),
             // Workaround for corrupted last bit of data issue, see stm32f411 errata
             pins.1.into().speed(Speed::VeryHigh),
-            pins.2.into(),
+            pins.2.map(Into::into),
             pins.3.into(),
         );
 
@@ -197,7 +184,7 @@ impl<SPI: Instance> I2s<SPI> {
     }
 
     #[allow(clippy::type_complexity)]
-    pub fn release(self) -> (SPI, (SPI::Ws, SPI::Ck, SPI::Mck, SPI::Sd)) {
+    pub fn release(self) -> (SPI, (SPI::Ws, SPI::Ck, Option<SPI::Mck>, SPI::Sd)) {
         (self.spi, self.pins)
     }
 }
@@ -293,7 +280,7 @@ i2s!(pac::SPI5, I2s5, i2s5);
 pub struct DualI2s<I: DualInstance> {
     spi: I,
     i2s_ext: I::I2sExtPeripheral,
-    pins: (I::Ws, I::Ck, I::Mck, I::Sd, I::ExtSd),
+    pins: (I::Ws, I::Ck, Option<I::Mck>, I::Sd, I::ExtSd),
     /// Frequency of clock input to this peripheral from the I2S PLL or related source
     input_clock: Hertz,
 }
@@ -316,25 +303,23 @@ impl<SPI: DualInstance> DualI2s<SPI> {
         pins: (
             impl Into<SPI::Ws>,
             impl Into<SPI::Ck>,
-            impl Into<SPI::Mck>,
+            Option<impl Into<SPI::Mck>>,
             impl Into<SPI::Sd>,
             impl Into<SPI::ExtSd>,
         ),
-        clocks: &Clocks,
+        rcc: &mut Rcc,
     ) -> Self {
-        let input_clock = SPI::i2s_freq(clocks);
-        unsafe {
-            // Enable clock, enable reset, clear, reset
-            // Note: this also affect the I2SEXT peripheral
-            SPI::enable_unchecked();
-            SPI::reset_unchecked();
-        }
+        let input_clock = SPI::Bus::i2s_freq(&rcc.clocks);
+        // Enable clock, enable reset, clear, reset
+        // Note: this also affect the I2SEXT peripheral
+        SPI::enable(rcc);
+        SPI::reset(rcc);
 
         let pins = (
             pins.0.into(),
             // Workaround for corrupted last bit of data issue, see stm32f411 errata
             pins.1.into().speed(Speed::VeryHigh),
-            pins.2.into(),
+            pins.2.map(Into::into),
             pins.3.into(),
             pins.4.into(),
         );
@@ -353,7 +338,7 @@ impl<SPI: DualInstance> DualI2s<SPI> {
     ) -> (
         SPI,
         SPI::I2sExtPeripheral,
-        (SPI::Ws, SPI::Ck, SPI::Mck, SPI::Sd, SPI::ExtSd),
+        (SPI::Ws, SPI::Ck, Option<SPI::Mck>, SPI::Sd, SPI::ExtSd),
     ) {
         (self.spi, self.i2s_ext, self.pins)
     }
@@ -382,18 +367,9 @@ impl<I: DualInstance> DualI2s<I> {
 /// $I2SEXT: The fully-capitalized name of the I2SEXT peripheral from pac module (example: I2S3EXT)
 /// $DualI2s: The CamelCase I2S alias name for hal I2s wrapper (example: DualI2s1).
 /// $i2s: module containing the Ws pin definition. (example: i2s1).
-/// $clock: The name of the Clocks function that returns the frequency of the I2S clock input
-/// to this SPI peripheral (i2s_cl, i2s_apb1_clk, or i2s2_apb_clk)
-#[cfg(any(
-    feature = "gpio-f401",
-    feature = "gpio-f411",
-    feature = "gpio-f412",
-    feature = "gpio-f417",
-    feature = "gpio-f427",
-    feature = "gpio-f469",
-))]
+#[cfg(not(any(feature = "gpio-f410", feature = "gpio-f446")))]
 macro_rules! dual_i2s {
-    ($SPI:ty,$I2SEXT:ty, $DualI2s:ident, $i2s:ident, $clock:ident) => {
+    ($SPI:ty,$I2SEXT:ty, $DualI2s:ident, $i2s:ident) => {
         pub type $DualI2s = DualI2s<$SPI>;
 
         impl DualInstance for $SPI {
@@ -427,34 +403,13 @@ macro_rules! dual_i2s {
 }
 
 // Actually define objects for dual i2s
-// Each one has to be split into two declarations because the F412, F413, F423, and F446
-// have two different I2S clocks while other models have only one.
 // All STM32F4 models except STM32F410 and STM32F446 have dual i2s support on SPI2 and SPI3
-#[cfg(any(
-    feature = "gpio-f401",
-    feature = "gpio-f411",
-    feature = "gpio-f417",
-    feature = "gpio-f427",
-    feature = "gpio-f469",
-))]
-dual_i2s!(pac::SPI2, pac::I2S2EXT, DualI2s2, i2s2, i2s_clk);
+#[cfg(not(any(feature = "gpio-f410", feature = "gpio-f446")))]
+dual_i2s!(pac::SPI2, pac::I2S2EXT, DualI2s2, i2s2);
 
-// add "gpio-f413" feature here when missing I2SEXT in pac wil be fixed.
-#[cfg(feature = "gpio-f412")]
-dual_i2s!(pac::SPI2, pac::I2S2EXT, DualI2s2, i2s2, i2s_apb1_clk);
-
-#[cfg(any(
-    feature = "gpio-f401",
-    feature = "gpio-f411",
-    feature = "gpio-f417",
-    feature = "gpio-f427",
-    feature = "gpio-f469",
-))]
-dual_i2s!(pac::SPI3, pac::I2S3EXT, DualI2s3, i2s3, i2s_clk);
-
-// add "gpio-f413" feature here when missing I2SEXT in pac wil be fixed.
-#[cfg(feature = "gpio-f412")]
-dual_i2s!(pac::SPI3, pac::I2S3EXT, DualI2s3, i2s3, i2s_apb1_clk);
+#[cfg(feature = "spi3")]
+#[cfg(not(feature = "gpio-f446"))]
+dual_i2s!(pac::SPI3, pac::I2S3EXT, DualI2s3, i2s3);
 
 // DMA support: reuse existing mappings for SPI
 #[cfg(feature = "i2s")]
@@ -463,7 +418,6 @@ mod dma {
     use crate::dma::traits::{DMASet, PeriAddress};
     use crate::pac::spi1::RegisterBlock;
     use core::marker::PhantomData;
-    use core::ops::Deref;
     use stm32_i2s_v12x::driver::{I2sCore, I2sDriver};
     use stm32_i2s_v12x::transfer::{Ext, Main};
     use stm32_i2s_v12x::DualI2sPeripheral;
@@ -472,7 +426,6 @@ mod dma {
     unsafe impl<SPI: Instance, MS, TR, STD> PeriAddress for I2sDriver<I2s<SPI>, MS, TR, STD>
     where
         I2s<SPI>: stm32_i2s_v12x::I2sPeripheral,
-        SPI: Deref<Target = crate::pac::spi1::RegisterBlock>,
     {
         /// SPI_DR is only 16 bits. Multiple transfers are needed for a 24-bit or 32-bit sample,
         /// as explained in the reference manual.

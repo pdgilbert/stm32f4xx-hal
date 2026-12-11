@@ -6,7 +6,11 @@
 //! ```rust
 //! // Acquire the GPIOC peripheral
 //! // NOTE: `dp` is the device peripherals from the `PAC` crate
-//! let mut gpioa = dp.GPIOA.split();
+//! use stm32f4xx_hal::{gpio::GpioExt, pac, prelude::*};
+//!
+//! let dp = pac::Peripherals::take().unwrap();
+//! let mut rcc = dp.RCC.constrain();
+//! let mut gpioa = dp.GPIOA.split(&mut rcc);
 //! ```
 //!
 //! This gives you a struct containing all the pins `px0..px15`.
@@ -56,7 +60,7 @@
 
 use core::marker::PhantomData;
 
-use crate::pac;
+use crate::pac::{self, RCC};
 pub mod alt;
 mod convert;
 pub use convert::PinMode;
@@ -76,23 +80,13 @@ pub use embedded_hal_02::digital::v2::PinState;
 
 use core::fmt;
 
-/// A filler pin type
-#[derive(Debug, Default)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct NoPin<Otype = PushPull>(PhantomData<Otype>);
-impl<Otype> NoPin<Otype> {
-    pub fn new() -> Self {
-        Self(PhantomData)
-    }
-}
-
 /// Extension trait to split a GPIO peripheral in independent pins and registers
 pub trait GpioExt {
     /// The parts to split the GPIO into
     type Parts;
 
     /// Splits the GPIO block into independent pins and registers
-    fn split(self) -> Self::Parts;
+    fn split(self, rcc: &mut RCC) -> Self::Parts;
 }
 
 /// Id, port and mode for any pin
@@ -127,7 +121,7 @@ pub enum Pull {
     Down = 2,
 }
 
-impl From<Pull> for pac::gpioa::pupdr::PUPDR0 {
+impl From<Pull> for pac::gpioa::pupdr::PULL {
     fn from(value: Pull) -> Self {
         match value {
             Pull::Down => Self::PullDown,
@@ -206,7 +200,7 @@ pub enum Speed {
     VeryHigh = 3,
 }
 
-impl From<Speed> for pac::gpioa::ospeedr::OSPEEDR0 {
+impl From<Speed> for pac::gpioa::ospeedr::OUTPUT_SPEED {
     fn from(value: Speed) -> Self {
         match value {
             Speed::Low => Self::LowSpeed,
@@ -411,8 +405,8 @@ impl<const P: char, const N: u8, MODE> Pin<P, N, MODE> {
     ///
     /// This is useful when you want to collect the pins into an array where you
     /// need all the elements to have the same type
-    pub fn erase(self) -> ErasedPin<MODE> {
-        ErasedPin::new(P as u8 - b'A', N)
+    pub fn erase(self) -> AnyPin<MODE> {
+        AnyPin::new(P as u8 - b'A', N)
     }
 }
 
@@ -425,7 +419,7 @@ impl<const P: char, const N: u8, MODE> From<Pin<P, N, MODE>> for PartiallyErased
     }
 }
 
-impl<const P: char, const N: u8, MODE> From<Pin<P, N, MODE>> for ErasedPin<MODE> {
+impl<const P: char, const N: u8, MODE> From<Pin<P, N, MODE>> for AnyPin<MODE> {
     /// Pin-to-erased pin conversion using the [`From`] trait.
     ///
     /// Note that [`From`] is the reciprocal of [`Into`].
@@ -568,7 +562,7 @@ macro_rules! gpio {
     ]) => {
         /// GPIO
         pub mod $gpiox {
-            use crate::pac::$GPIOX;
+            use crate::pac::{$GPIOX, RCC};
             use crate::rcc::{Enable, Reset};
 
             /// GPIO parts
@@ -582,12 +576,10 @@ macro_rules! gpio {
             impl super::GpioExt for $GPIOX {
                 type Parts = Parts;
 
-                fn split(self) -> Parts {
-                    unsafe {
-                        // Enable clock.
-                        $GPIOX::enable_unchecked();
-                        $GPIOX::reset_unchecked();
-                    }
+                fn split(self, rcc: &mut RCC) -> Parts {
+                    // Enable clock.
+                    $GPIOX::enable(rcc);
+                    $GPIOX::reset(rcc);
                     Parts {
                         $(
                             $pxi: $PXi::new(),
@@ -616,7 +608,6 @@ macro_rules! gpio {
         pub use $gpiox::{ $($PXi,)+ };
     }
 }
-use gpio;
 
 mod f4;
 pub use f4::*;

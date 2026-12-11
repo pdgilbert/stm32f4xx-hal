@@ -9,24 +9,20 @@ use core::cell::RefCell;
 use cortex_m::interrupt::Mutex;
 use cortex_m_rt::entry;
 use embedded_hal_02::spi::{Mode, Phase, Polarity};
+use static_cell::ConstStaticCell;
 use stm32f4xx_hal::pac::interrupt;
 use stm32f4xx_hal::{
     dma::{config, MemoryToPeripheral, Stream4, StreamsTuple, Transfer},
     gpio::Speed,
-    pac,
+    pac::{self, SPI2},
     prelude::*,
     spi::*,
 };
 
 const ARRAY_SIZE: usize = 100;
 
-type SpiDma = Transfer<
-    Stream4<pac::DMA1>,
-    0,
-    Tx<pac::SPI2>,
-    MemoryToPeripheral,
-    &'static mut [u8; ARRAY_SIZE],
->;
+type SpiDma =
+    Transfer<Stream4<pac::DMA1>, 0, Tx<SPI2>, MemoryToPeripheral, &'static mut [u8; ARRAY_SIZE]>;
 
 static G_TRANSFER: Mutex<RefCell<Option<SpiDma>>> = Mutex::new(RefCell::new(None));
 
@@ -34,13 +30,12 @@ static G_TRANSFER: Mutex<RefCell<Option<SpiDma>>> = Mutex::new(RefCell::new(None
 fn main() -> ! {
     if let Some(dp) = pac::Peripherals::take() {
         // Set up the system clock.
-        let rcc = dp.RCC.constrain();
-        let clocks = rcc.cfgr.freeze();
+        let mut rcc = dp.RCC.constrain();
 
-        let steams = StreamsTuple::new(dp.DMA1);
+        let steams = StreamsTuple::new(dp.DMA1, &mut rcc);
         let stream = steams.4;
 
-        let gpiob = dp.GPIOB.split();
+        let gpiob = dp.GPIOB.split(&mut rcc);
 
         // Note. We set GPIO speed as VeryHigh to it corresponds to SPI frequency 3MHz.
         // Otherwise it may lead to the 'wrong last bit in every received byte' problem.
@@ -56,7 +51,13 @@ fn main() -> ! {
             phase: Phase::CaptureOnFirstTransition,
         };
 
-        let spi2 = Spi::new(dp.SPI2, (pb13, NoMiso::new(), pb15), mode, 3.MHz(), &clocks);
+        let spi2 = Spi::new(
+            dp.SPI2,
+            (Some(pb13), SPI2::NoMiso, Some(pb15)),
+            mode,
+            3.MHz(),
+            &mut rcc,
+        );
 
         let buffer = cortex_m::singleton!(: [u8; ARRAY_SIZE] = [1; ARRAY_SIZE]).unwrap();
 
@@ -105,12 +106,11 @@ fn DMA1_STREAM4() {
     // Its important to clear fifo errors as the transfer is paused until it is cleared
     transfer.clear_flags(DmaFlag::FifoError | DmaFlag::TransferComplete);
     if flags.is_transfer_complete() {
-        unsafe {
-            static mut BUFFER: [u8; ARRAY_SIZE] = [0; ARRAY_SIZE];
-            for (i, b) in BUFFER.iter_mut().enumerate() {
-                *b = (i + 1) as u8;
-            }
-            transfer.next_transfer(&mut BUFFER).unwrap();
+        static BUFFER: ConstStaticCell<[u8; ARRAY_SIZE]> = ConstStaticCell::new([0; ARRAY_SIZE]);
+        let buffer = BUFFER.take();
+        for (i, b) in buffer.iter_mut().enumerate() {
+            *b = (i + 1) as u8;
         }
+        transfer.next_transfer(buffer).unwrap();
     }
 }

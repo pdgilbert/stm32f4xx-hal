@@ -4,15 +4,16 @@
 //! (`AlternateOD`).
 #![allow(non_upper_case_globals)]
 
+use crate::rcc::BusTimerClock;
 use core::convert::TryFrom;
 use cortex_m::peripheral::syst::SystClkSource;
 use cortex_m::peripheral::SYST;
 use enumflags2::BitFlags;
 
-use crate::bb;
-use crate::pac;
+use crate::{bb, cfg_if, pac};
 
 use crate::dma::traits::PeriAddress;
+use crate::rcc::Rcc;
 use crate::rcc::{self, Clocks};
 use fugit::HertzU32 as Hertz;
 
@@ -22,30 +23,30 @@ pub mod delay;
 pub use delay::*;
 pub mod pwm;
 pub use pwm::*;
-#[cfg(not(feature = "gpio-f410"))]
-pub mod pwm_input;
-#[cfg(not(feature = "gpio-f410"))]
-pub use pwm_input::PwmInput;
-#[cfg(feature = "rtic1")]
-pub mod monotonic;
-#[cfg(feature = "rtic1")]
-pub use monotonic::*;
-#[cfg(feature = "rtic2")]
-#[cfg(any(
-    feature = "rtic-tim2",
-    feature = "rtic-tim3",
-    feature = "rtic-tim4",
-    feature = "rtic-tim5"
-))]
-pub mod monotonics;
-#[cfg(feature = "rtic2")]
-#[cfg(any(
-    feature = "rtic-tim2",
-    feature = "rtic-tim3",
-    feature = "rtic-tim4",
-    feature = "rtic-tim5"
-))]
-pub use monotonics::*;
+cfg_if! {not(feature = "gpio-f410") => {
+    pub mod pwm_input;
+    pub use pwm_input::PwmInput;
+    pub mod capture;
+    pub use capture::*;
+}}
+cfg_select! {
+    feature = "rtic1" => {
+        pub mod monotonic;
+        pub use monotonic::*;
+    }
+    all(feature = "rtic2",
+        any(
+            feature = "rtic-tim2",
+            feature = "rtic-tim3",
+            feature = "rtic-tim4",
+            feature = "rtic-tim5"
+        )
+    ) => {
+        pub mod monotonics;
+        pub use monotonics::*;
+    }
+    _ => {}
+}
 
 mod hal_02;
 mod hal_1;
@@ -82,11 +83,19 @@ pub const C2: u8 = 1;
 pub const C3: u8 = 2;
 pub const C4: u8 = 3;
 
-/// Enum for IO polarity
+/// Compare/PWM polarity
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Polarity {
     ActiveHigh,
     ActiveLow,
+}
+
+/// Capture polarity
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CapturePolarity {
+    ActiveHigh,
+    ActiveLow,
+    ActiveBoth,
 }
 
 /// Output Idle state
@@ -170,51 +179,51 @@ pub enum Error {
 
 pub trait TimerExt: Sized {
     /// Non-blocking [Counter] with custom fixed precision
-    fn counter<const FREQ: u32>(self, clocks: &Clocks) -> Counter<Self, FREQ>;
+    fn counter<const FREQ: u32>(self, rcc: &mut Rcc) -> Counter<Self, FREQ>;
     /// Non-blocking [Counter] with fixed precision of 1 ms (1 kHz sampling)
     ///
     /// Can wait from 2 ms to 65 sec for 16-bit timer and from 2 ms to 49 days for 32-bit timer.
     ///
     /// NOTE: don't use this if your system frequency more than 65 MHz
-    fn counter_ms(self, clocks: &Clocks) -> CounterMs<Self> {
-        self.counter::<1_000>(clocks)
+    fn counter_ms(self, rcc: &mut Rcc) -> CounterMs<Self> {
+        self.counter::<1_000>(rcc)
     }
     /// Non-blocking [Counter] with fixed precision of 1 μs (1 MHz sampling)
     ///
     /// Can wait from 2 μs to 65 ms for 16-bit timer and from 2 μs to 71 min for 32-bit timer.
-    fn counter_us(self, clocks: &Clocks) -> CounterUs<Self> {
-        self.counter::<1_000_000>(clocks)
+    fn counter_us(self, rcc: &mut Rcc) -> CounterUs<Self> {
+        self.counter::<1_000_000>(rcc)
     }
     /// Non-blocking [Counter] with dynamic precision which uses `Hertz` as Duration units
-    fn counter_hz(self, clocks: &Clocks) -> CounterHz<Self>;
+    fn counter_hz(self, rcc: &mut Rcc) -> CounterHz<Self>;
 
     /// Blocking [Delay] with custom fixed precision
-    fn delay<const FREQ: u32>(self, clocks: &Clocks) -> Delay<Self, FREQ>;
+    fn delay<const FREQ: u32>(self, rcc: &mut Rcc) -> Delay<Self, FREQ>;
     /// Blocking [Delay] with fixed precision of 1 ms (1 kHz sampling)
     ///
     /// Can wait from 2 ms to 49 days.
     ///
     /// NOTE: don't use this if your system frequency more than 65 MHz
-    fn delay_ms(self, clocks: &Clocks) -> DelayMs<Self> {
-        self.delay::<1_000>(clocks)
+    fn delay_ms(self, rcc: &mut Rcc) -> DelayMs<Self> {
+        self.delay::<1_000>(rcc)
     }
     /// Blocking [Delay] with fixed precision of 1 μs (1 MHz sampling)
     ///
     /// Can wait from 2 μs to 71 min.
-    fn delay_us(self, clocks: &Clocks) -> DelayUs<Self> {
-        self.delay::<1_000_000>(clocks)
+    fn delay_us(self, rcc: &mut Rcc) -> DelayUs<Self> {
+        self.delay::<1_000_000>(rcc)
     }
 }
 
 impl<TIM: Instance> TimerExt for TIM {
-    fn counter<const FREQ: u32>(self, clocks: &Clocks) -> Counter<Self, FREQ> {
-        FTimer::new(self, clocks).counter()
+    fn counter<const FREQ: u32>(self, rcc: &mut Rcc) -> Counter<Self, FREQ> {
+        FTimer::new(self, rcc).counter()
     }
-    fn counter_hz(self, clocks: &Clocks) -> CounterHz<Self> {
-        Timer::new(self, clocks).counter_hz()
+    fn counter_hz(self, rcc: &mut Rcc) -> CounterHz<Self> {
+        Timer::new(self, rcc).counter_hz()
     }
-    fn delay<const FREQ: u32>(self, clocks: &Clocks) -> Delay<Self, FREQ> {
-        FTimer::new(self, clocks).delay()
+    fn delay<const FREQ: u32>(self, rcc: &mut Rcc) -> Delay<Self, FREQ> {
+        FTimer::new(self, rcc).delay()
     }
 }
 
@@ -306,6 +315,74 @@ pub enum Ocm {
     PwmMode2 = 7,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[repr(u8)]
+/// Capture mode
+/// Enum for configuring the mode of the Capture channels (CC1S, CC2S, CC3S, CC4S).
+/// Defines how each channel is used in Input Capture mode, considering TI1, TI2, TI3, and TI4.
+pub enum CaptureMode {
+    /// Input Capture on the corresponding channel (e.g., CC1 -> TI1, CC2 -> TI2, etc.).
+    InputCapture = 1,
+    /// Input Capture on the inverted channel (e.g., CC1 -> TI2, CC2 -> TI1, CC3 -> TI4, CC4 -> TI3).
+    InvChannelInputCapture = 2,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[repr(u8)]
+/// Enum for configuring the Input Capture prescaler.
+/// Determines how many input events are required for one capture.
+pub enum CapturePrescaler {
+    /// No prescaler (00): Capture every input event.
+    No = 0,
+    /// Prescaler 2 (01): Capture every second input event.
+    Two = 1,
+    /// Prescaler 4 (10): Capture every fourth input event.
+    Four = 2,
+    /// Prescaler 8 (11): Capture every eighth input event.
+    Eight = 3,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[repr(u8)]
+/// Enum representing the input capture filter settings.
+pub enum CaptureFilter {
+    /// No filter, sampling frequency = fDTS, N = 1
+    NoFilter,
+    /// Sampling frequency = fCK_INT, N = 2
+    FckIntN2,
+    /// Sampling frequency = fCK_INT, N = 4
+    FckIntN4,
+    /// Sampling frequency = fCK_INT, N = 8
+    FckIntN8,
+    /// Sampling frequency = fDTS/2, N = 6
+    FdtsDiv2N6,
+    /// Sampling frequency = fDTS/2, N = 8
+    FdtsDiv2N8,
+    /// Sampling frequency = fDTS/4, N = 6
+    FdtsDiv4N6,
+    /// Sampling frequency = fDTS/4, N = 8
+    FdtsDiv4N8,
+    /// Sampling frequency = fDTS/8, N = 6
+    FdtsDiv8N6,
+    /// Sampling frequency = fDTS/8, N = 8
+    FdtsDiv8N8,
+    /// Sampling frequency = fDTS/16, N = 5
+    FdtsDiv16N5,
+    /// Sampling frequency = fDTS/16, N = 6
+    FdtsDiv16N6,
+    /// Sampling frequency = fDTS/16, N = 8
+    FdtsDiv16N8,
+    /// Sampling frequency = fDTS/32, N = 5
+    FdtsDiv32N5,
+    /// Sampling frequency = fDTS/32, N = 6
+    FdtsDiv32N6,
+    /// Sampling frequency = fDTS/32, N = 8
+    FdtsDiv32N8,
+}
+
 // Center-aligned mode selection
 pub use pac::tim1::cr1::CMS as CenterAlignedMode;
 
@@ -320,7 +397,10 @@ pub type CCR4<T> = CCR<T, 3>;
 pub struct DMAR<T>(T);
 
 mod sealed {
-    use super::{BitFlags, CenterAlignedMode, Event, Flag, IdleState, Ocm, Polarity};
+    use super::{
+        BitFlags, CaptureFilter, CaptureMode, CapturePolarity, CapturePrescaler, CenterAlignedMode,
+        Event, Flag, IdleState, Ocm, Polarity,
+    };
     pub trait General {
         type Width: Into<u32> + From<u16>;
         fn max_auto_reload() -> u32;
@@ -349,17 +429,19 @@ mod sealed {
         fn cnt_reset(&mut self);
     }
 
-    pub trait WithPwmCommon: General {
+    pub trait WithChannel: General {
         const CH_NUMBER: u8;
         const COMP_CH_NUMBER: u8;
         fn read_cc_value(channel: u8) -> u32;
         fn set_cc_value(channel: u8, value: u32);
         fn enable_channel(channel: u8, b: bool);
-        fn set_channel_polarity(channel: u8, p: Polarity);
-        fn set_nchannel_polarity(channel: u8, p: Polarity);
+        fn set_pwm_channel_polarity(channel: u8, p: Polarity);
+        fn set_pwm_nchannel_polarity(channel: u8, p: Polarity);
+
+        fn set_capture_channel_polarity(channel: u8, p: CapturePolarity);
     }
 
-    pub trait Advanced: WithPwmCommon {
+    pub trait Advanced: WithChannel {
         fn enable_nchannel(channel: u8, b: bool);
         fn set_dtg_value(value: u8);
         fn read_dtg_value() -> u8;
@@ -367,10 +449,18 @@ mod sealed {
         fn set_cms(mode: CenterAlignedMode);
     }
 
-    pub trait WithPwm: WithPwmCommon {
+    pub trait WithPwm: WithChannel {
         fn preload_output_channel_in_mode(&mut self, c: u8, mode: Ocm);
         fn freeze_output_channel(&mut self, c: u8);
         fn start_pwm(&mut self);
+    }
+
+    #[allow(unused)]
+    pub trait WithCapture: WithChannel {
+        fn preload_capture(&mut self, c: u8, mode: CaptureMode);
+        fn prescaler_capture(&mut self, c: u8, psc: CapturePrescaler);
+        fn filter_capture(&mut self, c: u8, filter: CaptureFilter);
+        fn start_capture(&mut self);
     }
 
     pub trait MasterTimer: General {
@@ -382,15 +472,19 @@ mod sealed {
         type Channels;
         fn split() -> Self::Channels;
     }
-}
-pub(crate) use sealed::{Advanced, General, MasterTimer, WithPwm, WithPwmCommon};
 
-pub trait Instance:
-    crate::Sealed + rcc::Enable + rcc::Reset + rcc::BusTimerClock + General
-{
+    #[allow(unused)]
+    pub trait SplitCapture {
+        type CaptureChannels;
+        fn split_capture() -> Self::CaptureChannels;
+    }
 }
+pub(crate) use sealed::{Advanced, General, MasterTimer, WithCapture, WithChannel, WithPwm};
 
-use sealed::Split;
+pub trait Instance: rcc::Instance + rcc::RccBus<Bus: rcc::BusTimerClock> + General {}
+
+#[allow(unused)]
+use sealed::{Split, SplitCapture};
 macro_rules! split {
     ($TIM:ty: 1) => {
         split!($TIM, C1);
@@ -408,6 +502,13 @@ macro_rules! split {
                 ($(PwmChannelDisabled::<_, $C>::new(),)+)
             }
         }
+        #[cfg(not(feature = "gpio-f410"))]
+        impl SplitCapture for $TIM {
+            type CaptureChannels = ($(CaptureChannelDisabled<$TIM, $C>,)+);
+            fn split_capture() -> Self::CaptureChannels {
+                ($(CaptureChannelDisabled::<_, $C>::new(),)+)
+            }
+        }
     };
 }
 
@@ -420,11 +521,6 @@ macro_rules! hal {
         $(m: $timbase:ident,)?
     ]) => {
         impl Instance for $TIM { }
-        impl crate::Steal for $TIM {
-            unsafe fn steal() -> Self {
-                Self::steal()
-            }
-        }
         pub type $Timer = Timer<$TIM>;
 
         impl General for $TIM {
@@ -533,7 +629,7 @@ macro_rules! hal {
         $(with_dmar!($TIM, $memsize);)?
 
         $(
-            impl WithPwmCommon for $TIM {
+            impl WithChannel for $TIM {
                 const CH_NUMBER: u8 = $cnum;
                 const COMP_CH_NUMBER: u8 = $cnum;
 
@@ -564,7 +660,7 @@ macro_rules! hal {
                 }
 
                 #[inline(always)]
-                fn set_channel_polarity(c: u8, p: Polarity) {
+                fn set_pwm_channel_polarity(c: u8, p: Polarity) {
                     let tim = unsafe { &*<$TIM>::ptr() };
                     if c < Self::CH_NUMBER {
                         unsafe { bb::write(tim.ccer(), c*4 + 1, p == Polarity::ActiveLow); }
@@ -572,10 +668,38 @@ macro_rules! hal {
                 }
 
                 #[inline(always)]
-                fn set_nchannel_polarity(c: u8, p: Polarity) {
+                fn set_pwm_nchannel_polarity(c: u8, p: Polarity) {
                     let tim = unsafe { &*<$TIM>::ptr() };
                     if c < Self::COMP_CH_NUMBER {
                         unsafe { bb::write(tim.ccer(), c*4 + 3, p == Polarity::ActiveLow); }
+                    }
+                }
+
+                #[inline(always)]
+                fn set_capture_channel_polarity(c: u8, p: CapturePolarity) {
+                    let tim = unsafe { &*<$TIM>::ptr() };
+                    if c < Self::CH_NUMBER {
+                        match p {
+                            CapturePolarity::ActiveLow => {
+                                tim.ccer().modify(|_, w| {
+                                    w.ccnp(c).clear_bit();
+                                    w.ccp(c).set_bit()
+                                });
+                            }
+                            CapturePolarity::ActiveHigh => {
+                                tim.ccer().modify(|_, w| {
+                                    w.ccnp(c).clear_bit();
+                                    w.ccp(c).clear_bit()
+                                });
+                            }
+                            CapturePolarity::ActiveBoth => {
+                                tim.ccer().modify(|_, w| {
+                                    w.ccnp(c).set_bit();
+                                    w.ccp(c).set_bit()
+                                });
+                            }
+                        }
+
                     }
                 }
             }
@@ -617,7 +741,7 @@ macro_rules! hal {
                 }
             )?
 
-            with_pwm!($TIM: $cnum $(, $aoe)?);
+            with_output!($TIM: $cnum $(, $aoe)?);
             split!($TIM: $cnum);
             unsafe impl<const C: u8> PeriAddress for CCR<$TIM, C> {
                 #[inline(always)]
@@ -637,7 +761,6 @@ macro_rules! hal {
         })?
     };
 }
-use hal;
 
 macro_rules! with_dmar {
     ($TIM:ty, $memsize:ty) => {
@@ -652,16 +775,17 @@ macro_rules! with_dmar {
     };
 }
 
-macro_rules! with_pwm {
-    ($TIM:ty: [$($Cx:literal, $ccmrx_output:ident, $ocxpe:ident, $ocxm:ident;)+] $(, $aoe:ident)?) => {
+macro_rules! with_output {
+    ($TIM:ty: [$($Cx:literal, $ccmrx_input:ident, $ccmrx_output:ident, $ccxs:ident, $dc:literal;)+] $(, $aoe:ident)?) => {
         impl WithPwm for $TIM {
             #[inline(always)]
             fn preload_output_channel_in_mode(&mut self, c: u8, mode: Ocm) {
                 match c {
                     $(
                         $Cx => {
+                            let c = c-$dc;
                             self.$ccmrx_output()
-                            .modify(|_, w| w.$ocxpe().set_bit().$ocxm().set(mode as _) );
+                            .modify(|_, w| w.ocpe(c).set_bit().ocm(c).set(mode as _) );
                         }
                     )+
                     #[allow(unreachable_patterns)]
@@ -672,8 +796,9 @@ macro_rules! with_pwm {
                 match c {
                         $(
                             $Cx => {
+                                let c = c-$dc;
                                 self.$ccmrx_output()
-                                .modify(|_, w| w.$ocxpe().clear_bit().$ocxm().set(Ocm::Frozen as _) );
+                                .modify(|_, w| w.ocpe(c).clear_bit().ocm(c).set(Ocm::Frozen as _) );
                             }
                         )+
                         #[allow(unreachable_patterns)]
@@ -687,45 +812,94 @@ macro_rules! with_pwm {
                 self.cr1().modify(|_, w| w.cen().set_bit());
             }
         }
+
+        impl WithCapture for $TIM {
+            #[inline(always)]
+            fn preload_capture(&mut self, c: u8, mode: CaptureMode) {
+                match c {
+                    $(
+                        $Cx => {
+                            self.$ccmrx_input()
+                            .modify(|_, w| unsafe { w.$ccxs().bits(mode as _) } );
+                        }
+                    )+
+                    #[allow(unreachable_patterns)]
+                    _ => {},
+                }
+            }
+
+            #[inline(always)]
+            fn prescaler_capture(&mut self, c: u8, psc: CapturePrescaler) {
+                match c {
+                    $(
+                        $Cx => {
+                            let c = c-$dc;
+                            self.$ccmrx_input()
+                            .modify(|_, w| unsafe { w.icpsc(c).bits(psc as _) } );
+                        }
+                    )+
+                    #[allow(unreachable_patterns)]
+                    _ => {},
+                }
+            }
+
+            fn filter_capture(&mut self, c: u8, filter: CaptureFilter) {
+                match c {
+                    $(
+                        $Cx => {
+                            let c = c-$dc;
+                            self.$ccmrx_input()
+                            .modify(|_, w| unsafe { w.icf(c).bits(filter as _) } );
+                        }
+                    )+
+                    #[allow(unreachable_patterns)]
+                    _ => {},
+                }
+            }
+
+
+            #[inline(always)]
+            fn start_capture(&mut self) {
+                self.cr1().modify(|_, w| w.cen().set_bit());
+            }
+        }
     };
     ($TIM:ty: 1) => {
-        with_pwm!($TIM: [
-            0, ccmr1_output, oc1pe, oc1m;
+        with_output!($TIM: [
+            0, ccmr1_input, ccmr1_output, cc1s, 0;
         ]);
     };
     ($TIM:ty: 2) => {
-        with_pwm!($TIM: [
-            0, ccmr1_output, oc1pe, oc1m;
-            1, ccmr1_output, oc2pe, oc2m;
+        with_output!($TIM: [
+            0, ccmr1_input, ccmr1_output, cc1s, 0;
+            1, ccmr1_input, ccmr1_output, cc2s, 0;
         ]);
     };
     ($TIM:ty: 4 $(, $aoe:ident)?) => {
-        with_pwm!($TIM: [
-            0, ccmr1_output, oc1pe, oc1m;
-            1, ccmr1_output, oc2pe, oc2m;
-            2, ccmr2_output, oc3pe, oc3m;
-            3, ccmr2_output, oc4pe, oc4m;
+        with_output!($TIM: [
+            0, ccmr1_input, ccmr1_output, cc1s, 0;
+            1, ccmr1_input, ccmr1_output, cc2s, 0;
+            2, ccmr2_input, ccmr2_output, cc3s, 2;
+            3, ccmr2_input, ccmr2_output, cc4s, 2;
         ] $(, $aoe)?);
     };
 }
 
 impl<TIM: Instance> Timer<TIM> {
     /// Initialize timer
-    pub fn new(tim: TIM, clocks: &Clocks) -> Self {
-        unsafe {
-            // Enable and reset the timer peripheral
-            TIM::enable_unchecked();
-            TIM::reset_unchecked();
-        }
+    pub fn new(tim: TIM, rcc: &mut Rcc) -> Self {
+        // Enable and reset the timer peripheral
+        TIM::enable(rcc);
+        TIM::reset(rcc);
 
         Self {
-            clk: TIM::timer_clock(clocks),
+            clk: TIM::Bus::timer_clock(&rcc.clocks),
             tim,
         }
     }
 
     pub fn configure(&mut self, clocks: &Clocks) {
-        self.clk = TIM::timer_clock(clocks);
+        self.clk = TIM::Bus::timer_clock(clocks);
     }
 
     pub fn counter_hz(self) -> CounterHz<TIM> {
@@ -760,21 +934,19 @@ pub type FTimerMs<TIM> = FTimer<TIM, 1_000>;
 
 impl<TIM: Instance, const FREQ: u32> FTimer<TIM, FREQ> {
     /// Initialize timer
-    pub fn new(tim: TIM, clocks: &Clocks) -> Self {
-        unsafe {
-            // Enable and reset the timer peripheral
-            TIM::enable_unchecked();
-            TIM::reset_unchecked();
-        }
+    pub fn new(tim: TIM, rcc: &mut Rcc) -> Self {
+        // Enable and reset the timer peripheral
+        TIM::enable(rcc);
+        TIM::reset(rcc);
 
         let mut t = Self { tim };
-        t.configure(clocks);
+        t.configure(&rcc.clocks);
         t
     }
 
     /// Calculate prescaler depending on `Clocks` state
     pub fn configure(&mut self, clocks: &Clocks) {
-        let clk = TIM::timer_clock(clocks);
+        let clk = TIM::Bus::timer_clock(clocks);
         assert!(clk.raw() % FREQ == 0);
         let psc = clk.raw() / FREQ;
         self.tim.set_prescaler(u16::try_from(psc - 1).unwrap());
@@ -812,29 +984,27 @@ pub(crate) const fn compute_arr_presc(freq: u32, clock: u32) -> (u16, u32) {
 
 impl<TIM: Instance> crate::Listen for Timer<TIM> {
     type Event = Event;
-    fn listen(&mut self, event: impl Into<BitFlags<Event>>) {
-        self.tim.listen_event(None, Some(event.into()));
-    }
-    fn listen_only(&mut self, event: impl Into<BitFlags<Event>>) {
-        self.tim
-            .listen_event(Some(BitFlags::ALL), Some(event.into()));
-    }
-    fn unlisten(&mut self, event: impl Into<BitFlags<Event>>) {
-        self.tim.listen_event(Some(event.into()), None);
+
+    #[inline(always)]
+    fn listen_event(
+        &mut self,
+        disable: Option<BitFlags<Self::Event>>,
+        enable: Option<BitFlags<Self::Event>>,
+    ) {
+        self.tim.listen_event(disable, enable)
     }
 }
 
 impl<TIM: Instance, const FREQ: u32> crate::Listen for FTimer<TIM, FREQ> {
     type Event = Event;
-    fn listen(&mut self, event: impl Into<BitFlags<Event>>) {
-        self.tim.listen_event(None, Some(event.into()));
-    }
-    fn listen_only(&mut self, event: impl Into<BitFlags<Event>>) {
-        self.tim
-            .listen_event(Some(BitFlags::ALL), Some(event.into()));
-    }
-    fn unlisten(&mut self, event: impl Into<BitFlags<Event>>) {
-        self.tim.listen_event(Some(event.into()), None);
+
+    #[inline(always)]
+    fn listen_event(
+        &mut self,
+        disable: Option<BitFlags<Self::Event>>,
+        enable: Option<BitFlags<Self::Event>>,
+    ) {
+        self.tim.listen_event(disable, enable)
     }
 }
 
@@ -866,26 +1036,32 @@ impl<TIM: Instance, const FREQ: u32> crate::ReadFlags for FTimer<TIM, FREQ> {
     }
 }
 
-#[cfg(not(feature = "gpio-f410"))]
 #[cfg(feature = "tim1")]
-hal!(pac::TIM1: [Timer1, u16, dmar: u32, c: (4, _aoe), m: tim1,]);
+cfg_select! {
+    feature = "gpio-f410" => {
+        hal!(pac::TIM1: [Timer1, u16, dmar: u16, c: (4, _aoe), m: tim1,]);
+    }
+    _ => {
+        hal!(pac::TIM1: [Timer1, u16, dmar: u32, c: (4, _aoe), m: tim1,]);
+    }
+}
 #[cfg(feature = "tim2")]
 hal!(pac::TIM2: [Timer2, u32, dmar: u16, c: (4), m: tim2,]);
 #[cfg(feature = "tim3")]
 hal!(pac::TIM3: [Timer3, u16, dmar: u16, c: (4), m: tim3,]);
 #[cfg(feature = "tim4")]
 hal!(pac::TIM4: [Timer4, u16, dmar: u16, c: (4), m: tim3,]);
-#[cfg(not(feature = "gpio-f410"))]
-#[cfg(feature = "tim5")]
-hal!(pac::TIM5: [Timer5, u32, dmar: u16, c: (4), m: tim5,]);
 
-// TIM5 on F410 is 16-bit
-#[cfg(feature = "gpio-f410")]
-#[cfg(feature = "tim1")]
-hal!(pac::TIM1: [Timer1, u16, dmar: u16, c: (4, _aoe), m: tim1,]);
-#[cfg(feature = "gpio-f410")]
 #[cfg(feature = "tim5")]
-hal!(pac::TIM5: [Timer5, u16, dmar: u16, c: (4), m: tim5,]);
+cfg_select! {
+    feature = "gpio-f410" => {
+        // TIM5 on F410 is 16-bit
+        hal!(pac::TIM5: [Timer5, u16, dmar: u16, c: (4), m: tim5,]);
+    }
+    _ => {
+        hal!(pac::TIM5: [Timer5, u32, dmar: u16, c: (4), m: tim5,]);
+    }
+}
 
 #[cfg(feature = "tim6")]
 hal!(pac::TIM6: [Timer6, u16, m: tim6,]);

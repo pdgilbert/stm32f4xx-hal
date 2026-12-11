@@ -18,6 +18,7 @@ use core::{
 use embedded_dma::{ReadBuffer, WriteBuffer};
 use enumflags2::BitFlags;
 
+use crate::pac::RCC;
 use crate::{pac, rcc};
 
 pub mod traits;
@@ -380,15 +381,19 @@ impl<DMA, const S: u8> StreamX<DMA, S> {
 }
 
 impl<DMA: Instance, const S: u8> StreamX<DMA, S> {
-    #[cfg(not(any(feature = "gpio-f411", feature = "gpio-f413", feature = "gpio-f410")))]
-    #[inline(always)]
-    unsafe fn st() -> &'static pac::dma2::ST {
-        (*DMA::ptr()).st(S as usize)
-    }
-    #[cfg(any(feature = "gpio-f411", feature = "gpio-f413", feature = "gpio-f410"))]
-    #[inline(always)]
-    unsafe fn st() -> &'static pac::dma1::ST {
-        (*DMA::ptr()).st(S as usize)
+    cfg_select! {
+        any(feature = "gpio-f411", feature = "gpio-f413", feature = "gpio-f410") => {
+            #[inline(always)]
+            unsafe fn st() -> &'static pac::dma1::ST {
+                (*DMA::ptr()).st(S as usize)
+            }
+        }
+        _ => {
+            #[inline(always)]
+            unsafe fn st() -> &'static pac::dma2::ST {
+                (*DMA::ptr()).st(S as usize)
+            }
+        }
     }
 }
 
@@ -432,11 +437,9 @@ pub struct StreamsTuple<DMA>(
 
 impl<DMA: rcc::Enable + rcc::Reset> StreamsTuple<DMA> {
     /// Splits the DMA peripheral into streams.
-    pub fn new(_regs: DMA) -> Self {
-        unsafe {
-            DMA::enable_unchecked();
-            DMA::reset_unchecked();
-        }
+    pub fn new(_regs: DMA, rcc: &mut RCC) -> Self {
+        DMA::enable(rcc);
+        DMA::reset(rcc);
         Self(
             StreamX::new(),
             StreamX::new(),
@@ -457,18 +460,12 @@ where
     type Event = DmaEvent;
 
     #[inline(always)]
-    fn listen(&mut self, interrupts: impl Into<BitFlags<DmaEvent>>) {
-        self.listen_event(None, Some(interrupts.into()));
-    }
-
-    #[inline(always)]
-    fn listen_only(&mut self, interrupts: impl Into<BitFlags<DmaEvent>>) {
-        self.listen_event(Some(BitFlags::ALL), Some(interrupts.into()));
-    }
-
-    #[inline(always)]
-    fn unlisten(&mut self, interrupts: impl Into<BitFlags<DmaEvent>>) {
-        self.listen_event(Some(interrupts.into()), None);
+    fn listen_event(
+        &mut self,
+        disable: Option<BitFlags<Self::Event>>,
+        enable: Option<BitFlags<Self::Event>>,
+    ) {
+        self.listen_event(disable, enable)
     }
 }
 
@@ -721,7 +718,7 @@ macro_rules! dma_stream {
                     //NOTE(unsafe) Atomic read with no side effects
                     let dma = unsafe { &*I::ptr() };
                     BitFlags::from_bits_truncate(
-                        ((dma.$isr().read().bits() >> $isr_shift))
+                        dma.$isr().read().bits() >> $isr_shift
                     )
                 }
             }

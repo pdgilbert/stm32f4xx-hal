@@ -6,34 +6,32 @@
 use panic_halt as _;
 
 use cortex_m_rt::entry;
+use static_cell::ConstStaticCell;
 use stm32f4xx_hal::otg_fs::{UsbBus, USB};
+use stm32f4xx_hal::rcc::Config;
 use stm32f4xx_hal::{pac, prelude::*};
 use usb_device::prelude::*;
 
-static mut EP_MEMORY: [u32; 1024] = [0; 1024];
+// Statically allocate memory for a `u32`.
+static EP_MEMORY: ConstStaticCell<[u32; 1024]> = ConstStaticCell::new([0; 1024]);
 
 #[entry]
 fn main() -> ! {
     let dp = pac::Peripherals::take().unwrap();
 
-    let rcc = dp.RCC.constrain();
+    let mut rcc = dp
+        .RCC
+        .freeze(Config::hse(25.MHz()).sysclk(48.MHz()).require_pll48clk());
 
-    let clocks = rcc
-        .cfgr
-        .use_hse(25.MHz())
-        .sysclk(48.MHz())
-        .require_pll48clk()
-        .freeze();
-
-    let gpioa = dp.GPIOA.split();
+    let gpioa = dp.GPIOA.split(&mut rcc);
 
     let usb = USB::new(
         (dp.OTG_FS_GLOBAL, dp.OTG_FS_DEVICE, dp.OTG_FS_PWRCLK),
         (gpioa.pa11, gpioa.pa12),
-        &clocks,
+        &rcc.clocks,
     );
 
-    let usb_bus = UsbBus::new(usb, unsafe { &mut EP_MEMORY });
+    let usb_bus = UsbBus::new(usb, EP_MEMORY.take());
 
     let mut serial = usbd_serial::SerialPort::new(&usb_bus);
 

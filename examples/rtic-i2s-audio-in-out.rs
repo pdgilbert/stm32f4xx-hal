@@ -80,12 +80,13 @@ mod app {
 
     use super::hal;
 
-    use hal::gpio::{Edge, NoPin};
+    use hal::gpio::Edge;
     use hal::i2s::stm32_i2s_v12x::driver::*;
     use hal::i2s::I2s;
     use hal::pac::Interrupt;
     use hal::pac::{EXTI, SPI2, SPI3};
     use hal::prelude::*;
+    use hal::rcc::Config;
 
     use heapless::spsc::*;
 
@@ -123,10 +124,10 @@ mod app {
     #[local]
     struct Local {
         logs_chan: rtt_target::UpChannel,
-        adc_p: Producer<'static, (i32, i32), 2>,
-        process_c: Consumer<'static, (i32, i32), 2>,
-        process_p: Producer<'static, (i32, i32), 2>,
-        dac_c: Consumer<'static, (i32, i32), 2>,
+        adc_p: Producer<'static, (i32, i32)>,
+        process_c: Consumer<'static, (i32, i32)>,
+        process_p: Producer<'static, (i32, i32)>,
+        dac_c: Consumer<'static, (i32, i32)>,
     }
 
     #[init(local = [queue_1: Queue<(i32,i32), 2> = Queue::new(),queue_2: Queue<(i32,i32), 2> = Queue::new()])]
@@ -151,30 +152,28 @@ mod app {
         let (adc_p, process_c) = queue_1.split();
         let (process_p, dac_c) = queue_2.split();
         let device = cx.device;
-        let mut syscfg = device.SYSCFG.constrain();
         let mut exti = device.EXTI;
-        let gpioa = device.GPIOA.split();
-        let gpiob = device.GPIOB.split();
-        let gpioc = device.GPIOC.split();
-        let rcc = device.RCC.constrain();
-        let clocks = rcc
-            .cfgr
-            .use_hse(8u32.MHz())
-            .sysclk(96.MHz())
-            .hclk(96.MHz())
-            .pclk1(50.MHz())
-            .pclk2(100.MHz())
-            .i2s_clk(61440.kHz())
-            .freeze();
+        let mut rcc = device.RCC.freeze(
+            Config::hse(8u32.MHz())
+                .sysclk(96.MHz())
+                .hclk(96.MHz())
+                .pclk1(50.MHz())
+                .pclk2(100.MHz())
+                .i2s_clk(61440.kHz()),
+        );
+        let mut syscfg = device.SYSCFG.constrain(&mut rcc);
+        let gpioa = device.GPIOA.split(&mut rcc);
+        let gpiob = device.GPIOB.split(&mut rcc);
+        let gpioc = device.GPIOC.split(&mut rcc);
 
         // I2S pins: (WS, CK, MCLK, SD) for I2S2
         let i2s2_pins = (
-            gpiob.pb12, //WS
-            gpiob.pb13, //CK
-            gpioc.pc6,  //MCK
-            gpiob.pb15, //SD
+            gpiob.pb12,      //WS
+            gpiob.pb13,      //CK
+            Some(gpioc.pc6), //MCK
+            gpiob.pb15,      //SD
         );
-        let i2s2 = I2s::new(device.SPI2, i2s2_pins, &clocks);
+        let i2s2 = I2s::new(device.SPI2, i2s2_pins, &mut rcc);
         let i2s2_config = I2sDriverConfig::new_master()
             .receive()
             .standard(Philips)
@@ -186,9 +185,9 @@ mod app {
         i2s2_driver.set_rx_interrupt(true);
         i2s2_driver.set_error_interrupt(true);
 
-        // I2S3 pins: (WS, CK, NoPin, SD) for I2S3
-        let i2s3_pins = (gpioa.pa4, gpioc.pc10, NoPin::new(), gpioc.pc12);
-        let i2s3 = I2s::new(device.SPI3, i2s3_pins, &clocks);
+        // I2S3 pins: (WS, CK, NoMck, SD) for I2S3
+        let i2s3_pins = (gpioa.pa4, gpioc.pc10, SPI3::NoMck, gpioc.pc12);
+        let i2s3 = I2s::new(device.SPI3, i2s3_pins, &mut rcc);
         let i2s3_config = i2s2_config.to_slave().transmit();
         let mut i2s3_driver = I2sDriver::new(i2s3, i2s3_config);
         i2s3_driver.set_tx_interrupt(true);
