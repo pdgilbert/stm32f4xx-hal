@@ -1,6 +1,6 @@
 on:
   push:
-    branches: ["master"]
+    branches: ["master", "ioRead"]
   pull_request:
   merge_group:
 
