@@ -103,7 +103,7 @@ mod io {
     #[allow(unused)]
     use super::super::RBExt;
     use super::super::{Error, Instance, Rx, Serial, Tx};
-    use embedded_io::Write;
+    use embedded_io::{Read, Write};
 
     impl core::fmt::Display for Error {
         fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -140,6 +140,19 @@ mod io {
         type Error = Error;
     }
 
+  impl<USART: Instance> Read for Rx<USART> {
+        fn read(&mut self, bytes: &mut [u8]) -> Result<usize, Self::Error> {
+            for (i, byte) in bytes.iter_mut().enumerate() {
+                match self.read() {
+                    Ok(b) => *byte = b,
+                    Err(nb::Error::WouldBlock) => return Ok(i),
+                    Err(nb::Error::Other(e)) => return Err(e),
+                }
+            }
+            Ok(bytes.len())
+        }
+    }
+
     impl<USART: Instance> Write for Tx<USART> {
         fn write(&mut self, bytes: &[u8]) -> Result<usize, Self::Error> {
             let mut i = 0;
@@ -163,6 +176,22 @@ mod io {
         fn flush(&mut self) -> Result<(), Self::Error> {
             self.usart.bflush()?;
             Ok(())
+        }
+    }
+
+    impl<USART: Instance> Read for Serial<USART>
+    where
+        Rx<USART>: Read<Error = Error>,
+    {
+        fn read(&mut self, bytes: &mut [u8]) -> Result<usize, Self::Error> {
+            for (i, byte) in bytes.iter_mut().enumerate() {
+                match self.rx.read() {
+                    Ok(b) => *byte = b,
+                    Err(nb::Error::WouldBlock) => return Ok(i),
+                    Err(nb::Error::Other(e)) => return Err(e),
+                }
+            }
+            Ok(bytes.len())
         }
     }
 
